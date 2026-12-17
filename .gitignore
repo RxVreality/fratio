@@ -1,0 +1,19 @@
+# Built here (sh app/build.sh, sh frame/build-tools.sh, sh tools/make-release.sh)
+build/
+app/fratio
+app/fratio.new
+app/fratio.vrmanifest
+frame/widepanel
+frame/widepanel.new
+*.so
+*.so.new
+!app/third_party/openvr/lib/linuxarm64/libopenvr_api.so
+*.o
+build_err.txt
+__pycache__/
+*.pyc
+# What Fratio writes while it runs
+app/data/
+app/shots/
+*.log
+*.before-*

@@ -1,0 +1,282 @@
+#!/bin/sh
+# Tests fratio.py against a pretend Steam library in a throwaway folder: no real game, Steam or setting is touched.
+# Builds four pretend games as they were on the Frame on 2026-12-12 (all wide, three with notes from the earlier
+# scripts, Hades with its own launcher), then switches each one to 16:9 and back and checks that every file and
+# Steam value is exactly as it was. Also a fresh game with the person's own launch options, and the master switch.
+#   sh tests/sandbox_test.sh            (run from the app folder)
+APPDIR=$(cd "$(dirname "$0")/.." && pwd)
+T=$(mktemp -d /tmp/wm-sandbox.XXXXXX)
+command -v cygpath >/dev/null && T=$(cygpath -m "$T")   # Git Bash on a Windows PC: a path Windows Python reads too
+PY=${PY:-python3}
+trap 'rm -rf "$T"' EXIT
+fails=0
+ok() { echo "ok    $1"; }
+bad() { echo "FAIL  $1"; fails=$((fails + 1)); }
+check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
+
+S=$T/steam; SD=$T/sd; WM=$T/wm; H=$T/home
+mkdir -p "$S/steamapps/common" "$SD/steamapps/common" "$WM" "$H"
+cat > "$S/steamapps/libraryfolders.vdf" <<EOF
+"libraryfolders"
+{
+	"0" { "path"		"$S" }
+	"1" { "path"		"$SD" }
+}
+EOF
+man() { printf '"AppState"\n{\n\t"appid"\t\t"%s"\n\t"name"\t\t"%s"\n\t"installdir"\t\t"%s"\n}\n' "$2" "$3" "$3" > "$1/steamapps/appmanifest_$2.acf"; mkdir -p "$1/steamapps/common/$3"; }
+man "$SD" 367520 "Hollow Knight"; man "$S" 1145360 Hades; man "$SD" 632360 "Risk of Rain 2 sandbox"; man "$S" 8870 "BioShock Infinite"
+
+# Hollow Knight: Proton build, mod in place, settings at 2560x720, notes from hollow-knight/install.sh
+HK="$SD/steamapps/common/Hollow Knight"; echo exe > "$HK/hollow_knight.exe"
+tar -xzf "$APPDIR/mods/hollow-knight/hk_proton.tar.gz" -C "$HK"
+mkdir -p "$HK/BepInEx/cache"; echo "plugin settings changed by hand" > "$HK/BepInEx/config/p1xel8ted.hollowknight.ultrawide.cfg"
+echo log > "$HK/BepInEx/LogOutput.log"; echo cache > "$HK/BepInEx/cache/chainloader_typeloader.dat"
+P="$SD/steamapps/compatdata/367520/pfx"; mkdir -p "$P"
+reg() { printf 'WINE REGISTRY Version 2\r\n\r\n[Software\\\\Team Cherry\\\\Hollow Knight] 1733000000\r\n"Screenmanager Resolution Width_h182942802"=dword:%08x\r\n"Screenmanager Resolution Height_h2627697771"=dword:%08x\r\n"Screenmanager Fullscreen mode_h3630240806"=dword:00000001\r\n"unrelated_h1"=dword:00000005\r\n\r\n[Software\\\\Wine] 1\r\n"x"="y"\r\n' "$1" "$2"; }
+reg 2560 720 > "$P/user.reg"
+mkdir -p "$WM/hollow-knight/state"; reg 1280 720 > "$WM/hollow-knight/state/prefs.orig"
+echo "$P/user.reg" > "$WM/hollow-knight/state/prefs_path"; echo proton > "$WM/hollow-knight/state/kind"; echo "$HK" > "$WM/hollow-knight/state/gamedir"
+tar -tzf "$APPDIR/mods/hollow-knight/hk_proton.tar.gz" | grep -v '/$' > "$WM/hollow-knight/state/added.txt"
+printf 'res="Default"\nopts=\n' > "$WM/hollow-knight/state/steam.orig"; mkdir -p "$WM/hollow-knight/state/originals"
+
+# Hades: its own launcher, patched files, originals kept in wide-mode/hades/originals
+HD="$S/steamapps/common/Hades"; mkdir -p "$HD/x64" "$HD/Content/Game" "$HD/Content/Mods/Hephaistos" "$WM/hades/originals/x64" "$WM/hades/originals/Content/Game"
+echo patched-dll > "$HD/x64/EngineWin64s.dll"; echo patched-gui > "$HD/Content/Game/GUI.sjson"; echo mod > "$HD/Content/Mods/Hephaistos/hephaistos.lua"
+echo orig-dll > "$WM/hades/originals/x64/EngineWin64s.dll"; echo orig-gui > "$WM/hades/originals/Content/Game/GUI.sjson"; echo old > "$WM/hades/originals/Profile1.sjson"
+HP="$S/steamapps/compatdata/1145360/pfx/drive_c/users/steamuser/Documents/Saved Games/Hades"; mkdir -p "$HP"
+printf '{\n  WindowHeight = 720\n  Y = 720\n  X = 2560\n  WindowWidth = 2560\n}\n' > "$HP/Profile1.sjson"
+
+# Risk of Rain 2 and BioShock: built-in, notes from builtin.sh
+R="$SD/steamapps/common/Risk of Rain 2 sandbox/Risk of Rain 2_Data/Config"; mkdir -p "$R"
+printf 'fps_max 90\nresolution 2560x720x60\nvsync 0\n' > "$R/config.cfg"
+mkdir -p "$SD/steamapps/compatdata/632360/pfx"; printf '[Software\\\\Hopoo Games, LLC\\\\Risk of Rain 2] 1\n"Screenmanager Resolution Width_h1"=dword:00000a00\n"Screenmanager Resolution Height_h2"=dword:000002d0\n' > "$SD/steamapps/compatdata/632360/pfx/user.reg"
+mkdir -p "$WM/builtin/632360/state"; printf 'res="Default"\nopts=""\n' > "$WM/builtin/632360/state/steam.orig"
+printf '{"%s": null, "%s": null}' "$SD/steamapps/common/Risk of Rain 2 sandbox/Risk of Rain 2_Data/Config/config.cfg" "$SD/steamapps/compatdata/632360/pfx/user.reg" > "$WM/builtin/632360/state/screen.json"
+B="$S/steamapps/compatdata/8870/pfx/drive_c/users/steamuser/Documents/My Games/BioShock Infinite/XGame/Config"; mkdir -p "$B"
+printf '[SystemSettings]\r\nResX=2560\r\nResY=720\r\nFullscreen=True\r\n' > "$B/XEngine.ini"
+printf '[Options]\r\nResolutionX=2560\r\nResolutionY=720\r\n' > "$B/XUserOptions.ini"
+mkdir -p "$WM/builtin/8870/state"; printf 'res="Default"\nopts=""\n' > "$WM/builtin/8870/state/steam.orig"
+printf '{"%s": [1280, 720], "%s": [1280, 720]}' "$B/XEngine.ini" "$B/XUserOptions.ini" > "$WM/builtin/8870/state/screen.json"
+
+V2="WIDE=2560x720 $WM/wide-run.sh %command%"
+cat > "$T/steam.json" <<EOF
+{"367520": {"res": "2560x720", "opts": "$V2"}, "632360": {"res": "2560x720", "opts": "$V2"},
+ "8870": {"res": "2560x720", "opts": "$V2"},
+ "1145360": {"res": "2560x720", "opts": "WIDE_NAME=Hades $WM/wide-launch.sh 2560 720 %command%"}}
+EOF
+cp "$T/steam.json" "$T/steam.found.json"
+
+export HOME=$H FRATIO_WM=$WM FRATIO_STEAM_ROOT=$S FRATIO_APP_DATA=$T/data FRATIO_FAKE_STEAM=$T/steam.json
+A="$PY -I $APPDIR/fratio.py"
+# Risk of Rain 2's notes say it had no saved screen size before Wide Mode, Fratio's old name (as on the real Frame), so 16:9 takes its
+# saved size out and the game picks the screen it's given; those two files are checked on their own below.
+tree() { (cd "$T" && find steam sd -type f ! -path "*632360*" ! -path "*Risk of Rain*" -exec sha256sum {} + | sort -k2); }
+# Launch options Fratio rewrote use its new names (FRATIO=, fratio-run.sh); read as the old ones they must be the same.
+samesteam() { $PY -c "import json,sys; n=lambda p: json.loads(open(p).read().replace('FRATIO=', 'WIDE=').replace('fratio-run.sh', 'wide-run.sh')); sys.exit(n('$T/steam.json') != n('$T/steam.found.json'))"; }
+tree > "$T/found.tree"
+field() { $A status | awk -F'\t' -v id="$1" -v n="$2" '$1=="game" && $2==id {print $n}'; }
+steamval() { $PY -c "import json,sys; d=json.load(open('$T/steam.json')); print(d['$1']['$2'])"; }
+
+echo "--- status as found"
+$A status > "$T/st.txt"; cat "$T/st.txt" | cut -c1-150
+check "4 games, all installed" "[ \$(awk -F'\t' '\$1==\"game\" && \$4==1' $T/st.txt | wc -l) -eq 4 ]"
+check "all four read as 32:9" "[ \$(awk -F'\t' '\$1==\"game\" && \$7==\"32:9\"' $T/st.txt | wc -l) -eq 4 ]"
+check "Hades offers no 21:9" "grep -q \"\$(printf 'size\t1145360\t21:9\tno')\" $T/st.txt"
+check "status changed nothing" "tree | cmp -s - $T/found.tree && samesteam"
+
+for id in 8870 367520 1145360 632360; do
+  echo "--- $id: 21:9 (if offered), 16:9, back to 32:9"
+  if [ "$(awk -F'\t' -v id=$id '$1=="size" && $2==id && $3=="21:9" {print $4}' "$T/st.txt")" != no ]; then
+    $A set $id 21:9 | grep -E '^(msg|error)'
+    check "$id: 21:9 in Steam" "[ \"\$(steamval $id res)\" = 1720x720 ] && steamval $id opts | grep -q 'FRATIO=1720x720 .*fratio-run.sh'"
+  fi
+  $A set $id 16:9 | grep -E '^(msg|error)'
+  [ $id = 632360 ] && check "632360: 16:9 no saved screen size, as before Wide Mode" "! grep -q '^resolution' '$R/config.cfg' && ! grep -q 'Resolution Width' '$SD/steamapps/compatdata/632360/pfx/user.reg' && grep -q 'fps_max 90' '$R/config.cfg'"
+  check "$id: 16:9 Steam screen Default" "[ \"\$(steamval $id res)\" = Default ]"
+  check "$id: 16:9 launch options empty" "[ -z \"\$(steamval $id opts)\" ]"
+  $A set $id 32:9 | grep -E '^(msg|error)'
+done
+echo "--- details at 16:9 were checked above; now everything should be exactly as found"
+check "every game file exactly as found" "tree | diff $T/found.tree - >$T/diff.txt"
+check "Steam exactly as found" "samesteam"
+[ -s "$T/diff.txt" ] && cat "$T/diff.txt"
+check "old notes moved aside, not deleted" "[ -d \"\$(ls -d $WM/hollow-knight/state.moved-to-app.* 2>/dev/null | head -1)\" ]"
+
+echo "--- 16:9 details (BioShock, Hollow Knight, Hades)"
+$A set 8870 16:9 >/dev/null; $A set 367520 16:9 >/dev/null; $A set 1145360 16:9 >/dev/null
+check "BioShock ini back to 1280x720" "grep -q 'ResX=1280' '$B/XEngine.ini' && grep -q 'ResolutionX=1280' '$B/XUserOptions.ini'"
+check "BioShock ini line endings kept" "grep -q \"\$(printf 'ResX=1280\r')\" '$B/XEngine.ini'"
+check "Hollow Knight mod gone" "[ ! -e '$HK/BepInEx' ] && [ ! -e '$HK/winhttp.dll' ] && [ ! -e '$HK/doorstop_config.ini' ] && [ -f '$HK/hollow_knight.exe' ]"
+check "Hollow Knight screen 1280" "grep -q 'Width_h182942802\"=dword:00000500' '$P/user.reg' && grep -q unrelated_h1 '$P/user.reg'"
+check "Hades original files" "grep -q orig-dll '$HD/x64/EngineWin64s.dll' && [ ! -e '$HD/Content/Mods' ] && grep -q 'WindowWidth = 1280' '$HP/Profile1.sjson'"
+$A set 8870 32:9 >/dev/null; $A set 367520 32:9 >/dev/null; $A set 1145360 32:9 >/dev/null
+check "and back: files exactly as found" "tree | cmp -s - $T/found.tree"
+check "and back: plugin settings changed by hand kept" "grep -q 'changed by hand' '$HK/BepInEx/config/p1xel8ted.hollowknight.ultrawide.cfg'"
+
+echo "--- master switch"
+$A master off | grep -E '^(msg|error|master)'
+check "master off: all Steam values normal" "[ \$(grep -c '2560x720' $T/steam.json) -eq 0 ]"
+check "master off: shapes remembered" "[ \"\$(field 8870 8)\" = 32:9 ]"
+$A set 8870 21:9 | grep -q "Fratio is off" && ok "picking a shape while off is refused" || bad "picking a shape while off is refused"
+$A master on | grep -E '^(msg|error|master)'
+check "master on: Steam exactly as found" "samesteam"
+check "master on: files exactly as found" "tree | cmp -s - $T/found.tree"
+
+echo "--- a fresh game with the person's own launch options"
+$PY - "$T/steam.json" <<'EOF'
+import json, sys; d = json.load(open(sys.argv[1])); d["8870"] = {"res": "Default", "opts": "PROTON_LOG=1 %command% -nostartupmovies"}
+json.dump(d, open(sys.argv[1], "w"))
+EOF
+rm -rf "$T/data/state/8870"
+$A set 8870 32:9 | grep -E '^(msg|error)'
+check "their options kept around ours" "[ \"\$(steamval 8870 opts)\" = \"PROTON_LOG=1 FRATIO=2560x720 $WM/fratio-run.sh %command% -nostartupmovies\" ]"
+$A set 8870 16:9 | grep -E '^(msg|error)'
+check "16:9 gives them back exactly" "[ \"\$(steamval 8870 opts)\" = 'PROTON_LOG=1 %command% -nostartupmovies' ] && [ \"\$(steamval 8870 res)\" = Default ]"
+
+echo "--- a running game is left alone"
+mkdir -p "$S/steamapps/common/BioShock Infinite/bin"; cp /bin/sleep "$S/steamapps/common/BioShock Infinite/bin/game"
+"$S/steamapps/common/BioShock Infinite/bin/game" 30 & GP=$!
+sleep 0.5
+$A set 8870 32:9 | grep -q "is running" && ok "refused while running" || bad "refused while running"
+check "status says running" "[ \"\$(field 8870 5)\" = 1 ]"
+kill $GP
+
+echo "--- 16:10, the Steam Deck's shape, on a game with saved settings"
+$A set 8870 16:10 | grep -E '^(msg|error)'
+check "BioShock ini at 1280x800" "grep -q 'ResX=1280' '$B/XEngine.ini' && grep -q 'ResY=800' '$B/XEngine.ini' && grep -q 'ResolutionY=800' '$B/XUserOptions.ini'"
+check "Steam: 1280x800, Fratio's launch options" "[ \"\$(steamval 8870 res)\" = 1280x800 ] && steamval 8870 opts | grep -q 'FRATIO=1280x800'"
+$A set 8870 16:9 >/dev/null
+
+echo "--- plain games: any other game installed here (Steam's screen size and Fratio's launch wrapper)"
+man "$S" 2379780 Balatro; man "$S" 211440 "Adventures of Shuggy"
+$PY - "$T/steam.json" <<'EOF'
+import json, sys; d = json.load(open(sys.argv[1]))
+d["2379780"] = {"res": "Default", "opts": "MANGOHUD=1 %command%"}; d["211440"] = {"res": "1280x800", "opts": ""}
+json.dump(d, open(sys.argv[1], "w"))
+EOF
+$A status > "$T/st2.txt"
+check "Balatro listed (verified, installed)" "grep -q \"\$(printf 'game\t2379780\tBalatro\t1')\" $T/st2.txt"
+check "Balatro offers 16:10, 21:9, 32:9 (draws ultrawide)" "grep -q \"\$(printf 'size\t2379780\t16:10\tuntested')\" $T/st2.txt && grep -q \"\$(printf 'size\t2379780\t32:9\tuntested')\" $T/st2.txt"
+check "Shuggy offers 16:10 only (no ultrawide)" "grep -q \"\$(printf 'size\t211440\t16:10\tuntested')\" $T/st2.txt && grep -q \"\$(printf 'size\t211440\t32:9\tno')\" $T/st2.txt"
+check "a size the person set in Steam themselves isn't read as Fratio's" "[ \"\$(awk -F'\t' '\$1==\"game\" && \$2==211440 {print \$7}' $T/st2.txt)\" = 16:9 ]"
+check "games not installed here aren't listed" "! grep -q \"\$(printf 'game\t1147940\t')\" $T/st2.txt"
+$A set 2379780 16:10 | grep -E '^(msg|error)'
+check "Balatro: Steam 1280x800, the wrapper inside their own launch options" "[ \"\$(steamval 2379780 res)\" = 1280x800 ] && [ \"\$(steamval 2379780 opts)\" = \"MANGOHUD=1 FRATIO=1280x800 $WM/fratio-run.sh %command%\" ]"
+check "status reads 16:10" "[ \"\$(field 2379780 7)\" = 16:10 ]"
+$A set 2379780 32:9 >/dev/null
+check "32:9: Steam 2560x720" "[ \"\$(steamval 2379780 res)\" = 2560x720 ] && [ \"\$(field 2379780 7)\" = 32:9 ]"
+$A set 211440 32:9 | grep -q "can't do 32:9" && ok "Shuggy 32:9 refused" || bad "Shuggy 32:9 refused"
+$A master off >/dev/null
+check "master off: Balatro back to Default, choice kept" "[ \"\$(steamval 2379780 res)\" = Default ] && [ \"\$(field 2379780 8)\" = 32:9 ]"
+check "master off: the person's own 1280x800 on Shuggy left alone" "[ \"\$(steamval 211440 res)\" = 1280x800 ]"
+$A master on >/dev/null
+check "master on: Balatro 32:9 again" "[ \"\$(steamval 2379780 res)\" = 2560x720 ]"
+$A set 2379780 16:9 | grep -E '^(msg|error)'
+check "16:9: Balatro exactly as found" "[ \"\$(steamval 2379780 res)\" = Default ] && [ \"\$(steamval 2379780 opts)\" = 'MANGOHUD=1 %command%' ]"
+
+echo "--- Every game: one shape for every game with reason to think it can do it"
+mkdir -p "$S/steamapps/common/Proton 11.0"; printf '"AppState"\n{\n\t"appid"\t\t"2805730"\n\t"name"\t\t"Proton 11.0"\n\t"installdir"\t\t"Proton 11.0"\n}\n' > "$S/steamapps/appmanifest_2805730.acf"
+$A status > "$T/st3.txt"
+check "Steam's own tools aren't listed" "! grep -q \"\$(printf 'game\t2805730\t')\" $T/st3.txt"
+man "$S" 4343430 "Some VR Game"
+$PY - "$T/steam.json" <<'EOF'
+import json, sys; d = json.load(open(sys.argv[1])); d["4343430"] = {"res": "Default", "opts": "", "vr_only": True}
+json.dump(d, open(sys.argv[1], "w"))
+EOF
+check "a game Steam says is VR only isn't listed" "! $A status | grep -q \"\$(printf 'game\t4343430\t')\""
+$A default 16:10 | grep -E '^(msg|error)'
+check "Balatro and Shuggy at 16:10" "[ \"\$(steamval 2379780 res)\" = 1280x800 ] && [ \"\$(steamval 211440 res)\" = 1280x800 ] && steamval 211440 opts | grep -q 'FRATIO=1280x800'"
+check "BioShock (back to normal above) follows it: 16:10" "[ \"\$(steamval 8870 res)\" = 1280x800 ]"
+check "Hollow Knight, set by hand before, keeps 32:9" "[ \"\$(steamval 367520 res)\" = 2560x720 ]"
+check "Hades (its own launcher, no 16:10) keeps 32:9" "[ \"\$(steamval 1145360 res)\" = 2560x720 ]"
+check "status says the every-game shape" "$A status | grep -q \"\$(printf 'default\t16:10\t')\""
+$A default 32:9 | grep -E '^(msg|error)'
+check "32:9: Balatro (PCGamingWiki: ultrawide) 2560x720" "[ \"\$(steamval 2379780 res)\" = 2560x720 ]"
+check "32:9: Shuggy (no ultrawide) back to exactly as found: its own 1280x800, no launch options" "[ \"\$(steamval 211440 res)\" = 1280x800 ] && [ -z \"\$(steamval 211440 opts)\" ] && [ \"\$(field 211440 7)\" = 16:9 ]"
+$A set 2379780 16:10 >/dev/null
+$A default 21:9 | grep -E '^(msg|error)'
+check "a game's own pick isn't touched by Every game" "[ \"\$(steamval 2379780 res)\" = 1280x800 ]"
+echo "--- a game installed later gets the every-game shape at the next sync"
+man "$S" 4242420 "New Unity Game"; touch "$S/steamapps/common/New Unity Game/UnityPlayer.dll"
+$A sync | grep -E '^(msg|error)'
+check "the new Unity game at 21:9 (its engine draws wider by itself)" "steamval 4242420 res 2>/dev/null | grep -qx 1720x720"
+check "and a second sync changes nothing" "[ -z \"\$($A sync)\" ]"
+$A default 16:9 | grep -E '^(msg|error)'
+check "Every game 16:9: followers back to normal" "[ \"\$(steamval 4242420 res)\" = Default ] && [ \"\$(steamval 8870 res)\" = Default ] && [ \"\$(steamval 211440 res)\" = 1280x800 ]"
+check "own picks kept" "[ \"\$(steamval 2379780 res)\" = 1280x800 ] && [ \"\$(steamval 367520 res)\" = 2560x720 ]"
+$A set 2379780 16:9 >/dev/null
+check "Balatro back to exactly as found" "[ \"\$(steamval 2379780 res)\" = Default ] && [ \"\$(steamval 2379780 opts)\" = 'MANGOHUD=1 %command%' ]"
+
+echo "--- community reports: straight to the community board, no account"
+FB=${BOARD:-}   # BOARD=http://127.0.0.1:8787 tests against a running copy of the real board (wrangler dev)
+if [ -z "$FB" ]; then   # otherwise a pretend board on this machine
+  PORT=$((20000 + $$ % 20000)); FB=http://127.0.0.1:$PORT
+  $PY "$APPDIR/tests/fake_board.py" "$PORT" "$T/board" & FBPID=$!
+  trap 'kill $FBPID 2>/dev/null; rm -rf "$T"' EXIT
+  for i in 1 2 3 4 5 6 7 8 9 10; do $PY -c "import urllib.request as u; u.urlopen('$FB/community.json', timeout=1)" 2>/dev/null && break; sleep 0.3; done
+fi
+comm() { printf '{"built": "", "url": "%s", "report": {"kind": "board", "url": "%s", "page": "%s"}, "games": {}}\n' "${1:+$1/community.json}" "${1:+$1/api/report}" "${1:+$1/}" > "$T/community.json"; }
+comm "$FB"; export FRATIO_COMMUNITY=$T/community.json
+waiting() { ls "$T"/data/outbox/*.json 2>/dev/null | wc -l | tr -d ' '; }
+printf '2379780\t%s\t12.0\t2560x720\tshaped\n' "$(( $(date +%s) - 900 ))" > "$T/data/sessions.txt"
+check "after a 12-minute session the tab asks about Balatro" "$A status | grep -q \"\$(printf 'ask\t2379780\tBalatro\t')\""
+$A report 2379780 32:9 right smooth fine yes | grep -E '^(msg|error)' | tee "$T/msg.txt"
+check "the report is kept on the Frame, with Fratio's facts" "grep -q '\"drew\": \"2560x720\"' $T/data/reports/*-2379780.json && grep -q '\"picture\": \"right\"' $T/data/reports/*-2379780.json"
+check "it went straight to the board: the person is told, nothing waits" "grep -q 'is on the community board' $T/msg.txt && [ \$(waiting) = 0 ] && grep -q '\"sent\"' $T/data/reports/*-2379780.json"
+check "this Frame's random id was made once (32 hex)" "grep -qx '[0-9a-f]\{32\}' $T/data/install-id"
+if [ -n "$FBPID" ]; then
+  check "the board got the answers, Fratio's facts and the random id; no time, no file path" "$PY -c \"import json, sys; r = [json.loads(l) for l in open(sys.argv[1])][-1]; sys.exit(not (r['picture'] == 'right' and r['drew'] == '2560x720' and r['fratio'] and r['who'] == open(sys.argv[2]).read().strip() and 'time' not in r and not any('/' in str(v) for v in r.values())))\" $T/board/got.jsonl $T/data/install-id"
+fi
+check "after the report the tab stops asking, and shows yours" "! $A status | grep -q '^ask' && $A status | grep -q \"\$(printf 'mine\t2379780\t32:9\tLooks right, smooth')\""
+check "the card shows the board's sums right after (fetched again after a report)" "$A status | grep -q \"\$(printf 'community\t2379780\t32:9\t1 report: looks right, mostly smooth')\""
+$A report 2379780 32:9 sideways smooth fine yes | grep -q "Unknown answer" && ok "an unknown answer is refused" || bad "an unknown answer is refused"
+
+echo "--- offline: the report waits on the Frame and goes later"
+ID=$(cat "$T/data/install-id")
+comm http://127.0.0.1:9   # nothing answers there
+$A report 2379780 21:9 bars ok skip skip | grep -E '^(msg|error)' | tee "$T/msg.txt"
+check "offline: the person is told it's saved and goes later; it waits in the outbox" "grep -q 'sends it to the community board as soon as it can' $T/msg.txt && [ \$(waiting) = 1 ]"
+check "the Frame's id stays the same" "[ \"\$(cat $T/data/install-id)\" = '$ID' ]"
+comm "$FB"
+$A status >/dev/null
+check "status doesn't try again within 15 minutes" "[ \$(waiting) = 1 ]"
+touch -d '20 minutes ago' "$T/data/outbox/.tried"
+$A status >/dev/null
+check "15 minutes later status sends it" "[ \$(waiting) = 0 ]"
+comm ""
+$A report 2379780 16:10 right ok skip skip | grep -E '^(msg|error)'
+check "no board address yet: the report waits" "[ \$(waiting) = 1 ]"
+comm "$FB"
+$A send | grep -E '^(msg|error)'
+check "fratio.py send sends what waits" "[ \$(waiting) = 0 ]"
+echo "--- only what Fratio saw, and only from a Frame"
+n0=$(ls "$T/data/reports" | wc -l)
+FRATIO_FAKE_HEADSET="Quest 3|steamos vr 0.0" $A report 2379780 32:9 right smooth fine yes | grep -q "only go from a Steam Frame" && ok "another headset can't report" || bad "another headset can't report"
+check "  and nothing was kept or sent" "[ \$(ls $T/data/reports | wc -l) = $n0 ] && [ \$(waiting) = 0 ]"
+$A report 2379780 16:10 right ok skip skip | grep -q "saw Balatro draw 2560x720, not 16:10" && ok "looks right at a shape it didn't draw: the person is told it won't count" || bad "looks right at a shape it didn't draw: the person is told it won't count"
+$A report 1145360 32:9 right ok skip skip | grep -q "hasn't seen you play Hades yet" && ok "a game never played here: the person is told it won't count" || bad "a game never played here: the person is told it won't count"
+printf 'app=1145360\nname=Hades\ndraws=2560x720\nlook=2\nsince=%s\n' "$(( $(date +%s) - 300 ))" > "$T/data/live.txt"
+$A report 1145360 32:9 right ok skip skip | grep -E '^(msg|error)' | tee "$T/msg.txt"
+check "the same game while it's on screen: counts" "grep -q 'is on the community board' $T/msg.txt && grep -q '\"minutes\": 5' \$(ls $T/data/reports/*-1145360.json | tail -1)"
+rm -f "$T/data/live.txt"
+echo '{"appid": 1}' > "$T/data/outbox/20000101-000000-1.json"
+$A send | grep -E '^(msg|error)'
+check "a report the board refuses is put aside, not tried forever" "[ -f $T/data/outbox/refused/20000101-000000-1.json ] && [ \$(waiting) = 0 ]"
+
+echo "--- the same sums from the open data (tools/build_community.py)"
+$PY "$APPDIR/tools/build_community.py" --reports "$T/data/reports" --out "$T/mine.json"
+check "this Frame's own reports added up: Balatro at 32:9" "$PY -c \"import json; c=json.load(open('$T/mine.json'))['games']['2379780']; exit(c['32:9']['picture'] != {'right': 1} or c['21:9']['picture'] != {'bars': 1})\""
+cat > "$T/reports.jsonl" <<'EOF'
+{"id": 1, "who": "aaaa", "appid": 2379780, "game": "Balatro", "shape": "32:9", "picture": "stretched", "ran": "choppy", "hud": "skip", "controls": "skip"}
+{"id": 2, "who": "aaaa", "appid": 2379780, "game": "Balatro", "shape": "32:9", "picture": "right", "ran": "smooth", "hud": "fine", "controls": "yes"}
+{"id": 3, "who": "bbbb", "appid": 2379780, "game": "Balatro", "shape": "32:9", "picture": "bars", "ran": "ok", "hud": "skip", "controls": "skip"}
+EOF
+printf '{"built": "", "url": "", "report": {"kind": "board", "url": "", "page": ""}, "games": {}}\n' > "$T/open.json"
+$PY "$APPDIR/tools/build_community.py" --jsonl "$T/reports.jsonl" --out "$T/open.json"
+check "the board's reports.jsonl: each Frame's newest counts once" "FRATIO_COMMUNITY=$T/open.json $A status | grep -q \"\$(printf 'community\t2379780\t32:9\t1 of 2 say it looks right')\""
+
+echo "--- log"
+$A log 5 | cut -c1-160
+echo
+[ $fails -eq 0 ] && echo "ALL PASSED" || echo "$fails FAILED"
+exit $fails

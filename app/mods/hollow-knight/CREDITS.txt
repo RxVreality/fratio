@@ -1,0 +1,26 @@
+Hollow Knight Ultra-Wide, as bundled with Wide Mode
+===================================================
+
+hk_proton.tar.gz and hk_native.tar.gz are p1xel8ted's own release, repacked as .tar.gz so the Frame can unpack them
+with no extra tools:
+
+  Hollow Knight Ultra-Wide v0.1.2 by p1xel8ted
+    01.HollowKnight_v0.1.2_WindowsProton.7z  (sha256 30c5ee929c28bd558f4ad3f8d3795e9df04e34f0a538c8c114c006be4d57862e)
+    01.HollowKnight_v0.1.2_NativeLinux.7z    (sha256 95adf06bc746f189405dd952c410b787b2aa5f2f2800c11d050bdb0216791a0a)
+  Release:  https://github.com/p1xel8ted/UltrawideFixes/releases/tag/HollowKnight
+  Source:   https://github.com/p1xel8ted/UltrawideFixes
+  Licence:  GPL-3.0 (LICENSE-GPL-3.0.txt). The complete source is at the link above.
+  Changed:  in the NativeLinux build, run_bepinex.sh was patched to assume a 64-bit game (the Frame's x86 translation
+            reports a different machine type). Nothing else was changed.
+
+Included in those archives:
+
+  BepInEx 5 (mod loader), by the BepInEx team. LGPL-2.1 (LICENSE-LGPL-2.1.txt).
+    https://github.com/BepInEx/BepInEx
+  BepInEx Configuration Manager, by the BepInEx team (ManlyMarco). LGPL-3.0 (LICENSE-LGPL-3.0.txt).
+    https://github.com/BepInEx/BepInEx.ConfigurationManager
+
+All three licences allow passing these files on unchanged (or with the change listed above) as long as the licence
+and the way to the source come with them, which is what this folder is for. Wide Mode itself only copies these files
+into the game's folder when you pick 21:9 or 32:9 for Hollow Knight, and takes them out again at 16:9.
+Thank you, p1xel8ted and the BepInEx team.

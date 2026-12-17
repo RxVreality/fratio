@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: How a game looks and runs
+    url: https://fratio-board.fratio.workers.dev/
+    about: Use the Report button in Fratio's tab. Reports go to the community board, where everyone can see them.

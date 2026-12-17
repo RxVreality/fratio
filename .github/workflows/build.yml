@@ -1,0 +1,93 @@
+# Every push gets built and tested on a real ARM64 machine. A tag like v0.5.0 also packs the Steam Frame download and
+# leaves it as a draft release: nothing is public until someone reads it and clicks Publish.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  frame:
+    # 22.04 for its older C library, so the result runs on the Frame's newer one.
+    runs-on: ubuntu-22.04-arm
+    env:
+      # Only for running it here: on a Frame, Fratio loads SteamVR's own copy of the OpenVR loader.
+      LD_LIBRARY_PATH: ${{ github.workspace }}/app/third_party/openvr/lib/linuxarm64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends g++ pkg-config libpango1.0-dev libxcb1-dev libvulkan-dev \
+            python3 fonts-noto-core file
+
+      - name: Build
+        run: |
+          sh app/build.sh
+          sh frame/build-tools.sh
+          file app/fratio frame/widepanel frame/wakefix/wakefix.so
+
+      - name: Self-test and layout check
+        working-directory: app
+        run: |
+          ./fratio --selftest
+          # Fonts differ from the Frame's here, so overlapping text is a warning; install.sh checks it on the Frame.
+          ./fratio --layout || echo "::warning::fratio --layout found overlapping text with this machine's fonts"
+
+      - name: Offline tests (a pretend Steam library; nothing real is touched)
+        working-directory: app
+        run: |
+          sh tests/sandbox_test.sh | tee sandbox.txt
+          sh tests/fix_test.sh | tee fix.txt
+          ! grep -q '^FAIL' sandbox.txt fix.txt
+          grep -q '^ok' sandbox.txt && grep -q '^ok' fix.txt
+
+      - name: Pictures of the tab
+        working-directory: app
+        continue-on-error: true
+        timeout-minutes: 3
+        run: |
+          mkdir -p shots
+          ./fratio --shot shots/tab.png
+          ./fratio --shot shots/details.png --details
+          ./fratio --shot shots/report.png --report 8870
+
+      - name: Pack
+        run: |
+          v=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' app/fratio.py)
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "${GITHUB_REF_NAME#v}" != "$v" ]; then
+            echo "The tag $GITHUB_REF_NAME doesn't match Fratio's version $v"; exit 1
+          fi
+          sh tools/make-release.sh "$v"
+
+      # Build files can't be kept when the account's storage for private repos is full; that mustn't stop a
+      # release, which keeps its own copy of the download.
+      - uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: fratio-frame
+          retention-days: 14
+          path: build/release/
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        continue-on-error: true
+        with:
+          name: tab-pictures
+          retention-days: 14
+          path: app/shots/
+
+      - name: Draft the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" build/release/* --draft --verify-tag \
+            --title "Fratio $GITHUB_REF_NAME" --notes-file .github/release-notes.md

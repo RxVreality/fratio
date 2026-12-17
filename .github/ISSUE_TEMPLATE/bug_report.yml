@@ -1,0 +1,35 @@
+name: Something's broken
+description: Fratio crashed, a game won't start, or 16:9 didn't put a game back the way it was.
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        To say how a game looks and runs at a shape, use the **Report** button in Fratio's tab instead. Those go to the community board, where everyone sees them.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: input
+    id: game
+    attributes:
+      label: Game and shape
+      description: The game's name and the shape you picked, like "Hades, 21:9".
+  - type: input
+    id: version
+    attributes:
+      label: Fratio version
+      description: It's next to the name at the top of the tab, or run `~/fratio/app/fratio --version` in Konsole.
+  - type: textarea
+    id: selftest
+    attributes:
+      label: Self-test
+      description: Run `~/fratio/app/fratio --selftest` in Konsole and paste what it says.
+      render: text
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: Drag in `~/fratio/app/data/fratio.log`. If a game didn't start, `/tmp/fratio-run-<appid>.log` too, from before you restart the Frame.

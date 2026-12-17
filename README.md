@@ -1,0 +1,130 @@
+# Fratio
+
+The Steam Frame's theater screen is always 16:9, even when a game can draw wider. Fratio is a tab in the Frame's dashboard where you pick 21:9, 32:9 or 16:10 (the Steam Deck's shape) for a flat game, and the screen grows to fit the picture the game draws.
+
+![Fratio's tab in the Steam Frame dashboard](docs/tab.png)
+
+I play on a 32:9 monitor on my PC and missed it as soon as I started playing flat games on the Frame itself. The Steam Deck has AnyAspectRatio for this, but on the Deck a wider picture means black bars. In a headset the screen can be any shape, so Fratio makes the screen wider instead.
+
+It's for games running on the Frame. Games streamed from a PC already come in your monitor's shape, so Fratio leaves those alone.
+
+It's free, and I'm sharing it in case it's useful to someone else. I don't write code myself. Fratio is vibe-coded with Claude, and I've only tested it on my own Frame with the games listed below. There are numbers in [docs/how-it-works.md](docs/how-it-works.md) if you want them.
+
+## Install
+
+You do this in the headset.
+
+1. In Steam, go to **Settings > System** and turn on **Enable Developer Mode**. Konsole doesn't show up without it.
+2. Close your game if one is running.
+3. Open the dashboard, tap the **+** on its bottom bar and open **Konsole**.
+4. Type or paste this and press Enter:
+
+   ```sh
+   curl -fsSL https://github.com/RxVreality/fratio/releases/latest/download/install-frame.sh | sh
+   ```
+
+It goes into a `fratio` folder in your home folder and doesn't ask for a password. Installing doesn't change any of your games. When it's finished, Fratio has its own tab in the dashboard and starts with the headset from then on.
+
+To update, run the same line again. Your picks are kept.
+
+## Using it
+
+Open the dashboard and go to Fratio's tab. It's also in the **+** menu.
+
+Your games are listed A to Z, with a letter strip on the right if you have a lot of them. Each game has 16:9, 16:10, 21:9 and 32:9. Point at a shape to pick it, and the game uses it the next time it starts. Under each shape is what's known about it:
+
+| Label | Meaning |
+| --- | --- |
+| tested | I've played it at that shape on my Frame |
+| untested | Not tried yet, but there's a reason to think it works: PCGamingWiki says the game can draw ultrawide, its engine usually can, or there's a fix for it |
+| try | Nothing is known either way |
+| not yet | Known not to work for now |
+
+**Every game** at the top gives one shape to every game marked tested or untested for it. A game you've picked a shape for yourself keeps it. **Now playing** shows the size the game is drawing and what the screen did about it.
+
+While a game runs, Fratio keeps an eye on the size it draws and shapes the screen to match. Wider shapes add to the sides, and 16:10 adds a bit to the top and bottom, so the screen only ever gets bigger. If a game ignores the size and draws 16:9 anyway, the screen stays 16:9. Theater mode, moving the screen and curving it all still work.
+
+Picking 16:9 puts back everything Fratio changed for that game. The switch at the top right does that for all your games at once, and remembers your picks for when you turn it back on.
+
+### What a pick changes
+
+Only things for that one game:
+
+- Steam's resolution setting for it.
+- Its launch options. Fratio adds a small launcher in front of anything you already had there, which tells the game the size as it starts. That should work for most Unity, Unreal, Source and Godot games.
+- For some games, a setting the game saved, a mod or a fix. The Hollow Knight mod comes with Fratio. Fixes from AnyAspectRatio are downloaded from their author's page when you pick a shape, and checked before they're used.
+
+Fratio keeps a record of everything it replaces, and that's what 16:9 puts back.
+
+Some games remember their own resolution and use that instead. Among Us does this: pick the wider size once in the game's own settings, and Fratio follows it.
+
+## Telling others how a game looks
+
+Every game has a **Report** button. Pick how the picture looked and how it ran, then tap **Send**. There are two more questions if you feel like it. The report goes to the [community board](https://fratio-board.fratio.workers.dev/) with no account and no browser, and the totals show up on that game in Fratio, for example "9 of 10 say it looks right, mostly smooth".
+
+![The Report panel](docs/report.png)
+
+A report holds your answers and what Fratio saw: the game, the shape, the size it drew, its engine, the Proton and Fratio versions, and how long you played. Nothing personal and no typing. All of it is public as CSV and JSONL for anyone to use, and this repository keeps a daily copy. [board/README.md](board/README.md) has the details, including how the board holds back reports that look made up.
+
+If you're offline, the report waits on the Frame and goes later.
+
+## Games I've tried
+
+| Game | Shape | How it went |
+| --- | --- | --- |
+| BioShock Infinite | 32:9 | Draws 2560x720 by itself. The health and ammo end up at the far edges. It used to freeze for 5 seconds, several times a minute, on the Frame, and a small fix that comes with Fratio stops that. |
+| BioShock Infinite | 21:9 | Looked right and ran smoothly |
+| Hollow Knight | 32:9 | With p1xel8ted's ultrawide mod, which Fratio adds at 21:9 or 32:9 and takes out again at 16:9. The controller, theater mode and quitting from the game's menu all fine |
+| Hades | 32:9 | Uses its own wide launcher for now, so it's 32:9 only. Quitting from the game's menu puts the screen back |
+| Risk of Rain 2 | 32:9 | Draws wide by itself. Smoother with Steam's frame limit off |
+
+I haven't played anything at 16:10 yet, and none of these games use a downloaded AnyAspectRatio fix, so that part hasn't been tried either. Fratio knows about 200 more games, mostly from AnyAspectRatio, and it offers shapes to any flat game you have installed. They're all marked untested until someone tries them.
+
+## What I use
+
+- Steam Frame, playing games installed on the headset, some on the SD card
+- Proton 11.0 (ARM64)
+
+## Troubleshooting
+
+- **The screen didn't change.** Look at Now playing. If the game is drawing 1280x720, it ignored the size. Try picking the size in the game's own settings.
+- **Black bars at the sides of a wider screen.** The game drew 16:9 inside the wider picture. Fratio should notice and go back to 16:9 for the rest of that session, and after it happens twice it keeps that game at 16:9. I haven't had a game do this yet, so please tell me if it doesn't work.
+- **A game won't start.** Pick 16:9 for it to put everything back, then please [open an issue](https://github.com/RxVreality/fratio/issues/new/choose) with the game's name.
+- **The tab looks stuck.** Tap **Restart** at the top of the tab. **Close** shuts Fratio down until SteamVR starts again or you open it from the **+** menu.
+- **Something else.** Fratio's log is `~/fratio/app/data/fratio.log`. In Konsole, `~/fratio/app/fratio --selftest` runs Fratio's own checks.
+
+## Removing it
+
+Close your game first, then in Konsole:
+
+```sh
+sh ~/fratio/app/uninstall.sh
+```
+
+That puts every game back to normal 16:9, closes Fratio and takes it out of SteamVR and the **+** menu. The `fratio` folder stays, with the records of what Fratio changed. To delete it too, run `rm -rf ~/fratio`.
+
+## Building it yourself
+
+GitHub builds the download on an ARM64 machine and runs the offline tests first ([.github/workflows/build.yml](.github/workflows/build.yml)). To make the same thing yourself on ARM64 Linux with the Pango, xcb and Vulkan headers:
+
+```sh
+sh app/build.sh && sh frame/build-tools.sh && sh tools/make-release.sh 0.5.0
+```
+
+Then copy `build/release/` to your Frame and install it from there with `FRATIO_TARBALL=Fratio-0.5.0-linux-arm64.tar.gz sh install-frame.sh`. SteamOS on my Frame came with a compiler and those headers, so it builds on the headset too.
+
+The tests use a pretend Steam library, so nothing real is touched: `sh app/tests/sandbox_test.sh` and `sh app/tests/fix_test.sh`, on Linux. To add a game, see [app/GAMES.md](app/GAMES.md).
+
+## Credits
+
+- [AnyAspectRatio](https://github.com/TLin-Y/AnyAspectRatio-Decky) by TLin-Y, which did this first on the Steam Deck, and every fix author it credits. Fratio uses its catalog of fixes. If one of them works for you, you can [thank TLin-Y](https://ko-fi.com/lin66961).
+- p1xel8ted's [Hollow Knight Ultra-Wide](https://github.com/p1xel8ted/UltrawideFixes) and [BepInEx](https://github.com/BepInEx/BepInEx), included with their licenses.
+- [PCGamingWiki](https://www.pcgamingwiki.com/) for what's known about each game's ultrawide support.
+- Valve's [OpenVR SDK](https://github.com/ValveSoftware/openvr).
+- Written with [Claude](https://claude.com/claude-code).
+
+The licenses for all of these are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## License
+
+MIT, see [LICENSE](LICENSE).

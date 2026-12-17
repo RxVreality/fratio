@@ -1,0 +1,32 @@
+{
+ "about": "Everyone's Fratio reports added up, per game and shape: each Frame's newest report counts once. The community board makes this live; app/tools/build_community.py makes the same from the board's open data. report: where the Report button sends a report (the board; no account needed) and the board's page. url: where Fratio fetches a newer copy of this file once a day. board/deploy.sh fills in the addresses.",
+ "built": "2026-12-17T00:34:15Z",
+ "games": {
+  "8870": {
+   "21:9": {
+    "controls": {
+     "yes": 1
+    },
+    "hud": {
+     "fine": 1
+    },
+    "picture": {
+     "right": 1
+    },
+    "ran": {
+     "smooth": 1
+    },
+    "reports": 1
+   }
+  }
+ },
+ "names": {
+  "8870": "BioShock Infinite: Legacy Edition"
+ },
+ "report": {
+  "kind": "board",
+  "page": "https://fratio-board.fratio.workers.dev/",
+  "url": "https://fratio-board.fratio.workers.dev/api/report"
+ },
+ "url": "https://fratio-board.fratio.workers.dev/community.json"
+}
