@@ -12,6 +12,24 @@ It's for games running on the Frame. Games streamed from a PC already come in yo
 
 It's free, and I'm sharing it in case it's useful to someone else. I don't write code myself. Fratio is vibe-coded with Claude, and I've only tested it on my own Frame with the games listed below. There are numbers in [docs/how-it-works.md](docs/how-it-works.md) if you want them.
 
+## In the headset
+
+Recorded on my Frame, with the games running on the headset itself.
+
+![Fratio's tab: picking a shape for a game, the switch for every game, and the Report form](docs/fratio-tab.webp)
+
+**BioShock Infinite at 32:9.** It can draw ultrawide by itself, so it needs no mod.
+
+![BioShock Infinite at 32:9 on the Steam Frame](docs/bioshock-infinite-32x9.webp)
+
+**Hollow Knight at 32:9, modded.** It can't draw wider than 16:9 by itself. p1xel8ted's ultrawide mod lets it, and Fratio adds that mod for you when you pick 21:9 or 32:9, and takes it out again at 16:9.
+
+![Hollow Knight at 32:9 on the Steam Frame, with p1xel8ted's ultrawide mod](docs/hollow-knight-32x9.webp)
+
+**Hades at 32:9, modded.** It can't draw wider than 16:9 by itself either. This one is patched with [Hephaistos](https://github.com/nbusseneau/hephaistos). Fratio can't add that patch for you yet, so Hades can't be picked in Fratio yet.
+
+![Hades at 32:9 on the Steam Frame, patched with Hephaistos](docs/hades-32x9.webp)
+
 ## Install
 
 You do this in the headset.
@@ -77,7 +95,7 @@ If you're offline, the report waits on the Frame and goes later.
 | BioShock Infinite | 32:9 | Draws 2560x720 by itself. The health and ammo end up at the far edges. It used to freeze for 5 seconds, several times a minute, on the Frame, and a small fix that comes with Fratio stops that. |
 | BioShock Infinite | 21:9 | Looked right and ran smoothly |
 | Hollow Knight | 32:9 | With p1xel8ted's ultrawide mod, which Fratio adds at 21:9 or 32:9 and takes out again at 16:9. The controller, theater mode and quitting from the game's menu all fine |
-| Hades | 32:9 | Uses its own wide launcher for now, so it's 32:9 only. Quitting from the game's menu puts the screen back |
+| Hades | 32:9 | Patched with [Hephaistos](https://github.com/nbusseneau/hephaistos), which Fratio can't add for you yet, so it can't be picked in Fratio yet. Quitting from the game's menu puts the screen back |
 | Risk of Rain 2 | 32:9 | Draws wide by itself. Smoother with Steam's frame limit off |
 
 I haven't played anything at 16:10 yet, and none of these games use a downloaded AnyAspectRatio fix, so that part hasn't been tried either. Fratio knows about 200 more games, mostly from AnyAspectRatio, and it offers shapes to any flat game you have installed. They're all marked untested until someone tries them.
@@ -121,6 +139,7 @@ The tests use a pretend Steam library, so nothing real is touched: `sh app/tests
 
 - [AnyAspectRatio](https://github.com/TLin-Y/AnyAspectRatio-Decky) by TLin-Y, which did this first on the Steam Deck, and every fix author it credits. Fratio uses its catalog of fixes. If one of them works for you, you can [thank TLin-Y](https://ko-fi.com/lin66961).
 - p1xel8ted's [Hollow Knight Ultra-Wide](https://github.com/p1xel8ted/UltrawideFixes) and [BepInEx](https://github.com/BepInEx/BepInEx), included with their licenses.
+- [Hephaistos](https://github.com/nbusseneau/hephaistos) by nbusseneau, which makes Hades draw ultrawide. It isn't included with Fratio.
 - [PCGamingWiki](https://www.pcgamingwiki.com/) for what's known about each game's ultrawide support.
 - Valve's [OpenVR SDK](https://github.com/ValveSoftware/openvr).
 - Written with [Claude](https://claude.com/claude-code).
