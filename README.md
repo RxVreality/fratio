@@ -8,6 +8,8 @@ I play on a 32:9 monitor on my PC and missed it as soon as I started playing fla
 
 It's for games running on the Frame. Games streamed from a PC already come in your monitor's shape, so Fratio leaves those alone.
 
+[Frametop](https://github.com/Frametop/frametop) can give you a wide screen too, in a different way: it's a whole KDE desktop in the headset, so you can make an ultrawide monitor there and run a game in a window on it, setting the game's size yourself. Fratio only does games. It gets the game to draw wider and widens Steam's own theater screen to match, so theater mode and the controller work as they always do, and there's nothing else to install.
+
 It's free, and I'm sharing it in case it's useful to someone else. I don't write code myself. Fratio is vibe-coded with Claude, and I've only tested it on my own Frame with the games listed below. There are numbers in [docs/how-it-works.md](docs/how-it-works.md) if you want them.
 
 ## Install
