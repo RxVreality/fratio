@@ -31,6 +31,9 @@ sha256sum -c "$FILE.sha256" >/dev/null || {
 }
 tar xzf "$FILE"
 mkdir -p "$HOME/fratio"
-cp -a fratio/. "$HOME/fratio/"
+# --remove-destination: an update copies over a Fratio that is running (SteamVR starts it), and writing into a
+# running program fails with "Text file busy". Removing each old file first lets the running one carry on until
+# setup.sh restarts it.
+cp -a --remove-destination fratio/. "$HOME/fratio/"
 echo "Fratio $VERSION is in ~/fratio. Setting it up:"
 FRATIO_PREBUILT=1 sh "$HOME/fratio/setup.sh"
