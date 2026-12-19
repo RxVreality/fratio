@@ -34,12 +34,13 @@ Shapes: `"16:9"` is normal (nothing changed), `"16:10"` is 1280x800, `"21:9"` is
 | `fix` | For `method: fix`: a fix downloaded when someone picks a shape (never shipped with Fratio). `name`, `author`, `licence`, `page`; `download` (a URL pinned to one commit) and `sha256` (the zip must match it or it isn't used); `destination` (the folder inside the game the zip's files go to); `files` (each file it puts in the game folder; any game file it replaces is kept aside and put back at 16:9); `executable` / `executable_alternatives` (a file that shows this is the version the fix was made for); `ini_file` and `ini_resolution` (where the fix keeps its size: `kind` `pixels` gets 2560 and 720, `ratio` gets 32 and 9); `wine_dll_overrides` (DLLs Proton must load from the game folder, added to the launch options as `WINEDLLOVERRIDES`). |
 | `from` | `"AnyAspectRatio catalog"` on entries made by `tools/import_anyaspectratio.py`; running it again replaces only those. |
 | `needs`, `needs_message` | A path that must exist before the game can be given another shape here, and what to say if it doesn't. |
-| `launch_options`, `swap` | For `method: launcher` only (Hades today). |
+| `launch_options`, `swap` | For `method: launcher` only (none today; Hades used it until it moved to a fix). |
+| `old_launcher` | A launcher's `swap` block kept after a game moved off it: the first change on a Frame that still has its patched files puts the originals back (the patched ones are kept in the notes). |
 
 Kinds of saved setting (`kind`):
 
 - `ini`: `Key=123` lines (Unreal Engine 3, e.g. BioShock Infinite's `XEngine.ini`).
-- `kv`: `  Key = 123` lines (Hades' `Profile1.sjson`).
+- `kv`: `  Key = 123` lines (Hades' `ProfileN.sjson`).
 - `cfg`: a console line `name WxH...` (Risk of Rain 2's `config.cfg`); use `"line": "resolution"` instead of `keys`.
 - `unityreg`: Unity's `Screenmanager ...` values in a Proton prefix's `user.reg`; give the registry `section`.
 - `unityxml`: the same values in a native Unity game's `prefs` file.

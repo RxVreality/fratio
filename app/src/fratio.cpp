@@ -39,6 +39,7 @@
 
 #include <openvr.h>
 #include "overlay_upload.h"
+#include "pads.h"
 #include <xcb/xcb.h>
 #include <cairo.h>
 #include <pango/pangocairo.h>
@@ -69,7 +70,7 @@
 #include <thread>
 #include <vector>
 
-static const char* VERSION = "0.5.0";
+static const char* VERSION = "0.6.0";
 static const char* APP_KEY = "fratio.overlay";
 static const char* DASH_KEY = "fratio.dashboard";
 static const double LW = 1920, LH = 1080;   // the tab is laid out on a 1920x1080 page
@@ -1168,6 +1169,18 @@ struct UI {
   Clock::time_point lastDragT{};
   double indexY = -1;  // the pointer's height on the alphabet strip (-1: not on it)
   std::vector<Hit> hits;
+  std::vector<Hit> seen;   // every card's buttons drawn, even half out of view (the highlight follows the list)
+
+  // Controllers (pads.h): 0 the laser, 1 a highlight moved with the d-pad or stick, 2 a touchpad's cursor.
+  int padMode = 0;
+  Hit focus{HIT_MASTER, 0, 0, 0, 0, 0, 0};
+  bool hasFocus = false;
+  int focusPanel = 0;                 // the panel the highlight is in (panelId)
+  Hit pageFocus{HIT_MASTER, 0, 0, 0, 0, 0, 0};
+  bool hadPageFocus = false;          // where it was on the page when a panel opened, to go back there
+  double curX = LW / 2, curY = LH / 2;
+  bool curDown = false;
+  bool redrawSoon = false;            // the highlight moved after the picture was drawn
 
   static const std::vector<std::string>& shapes() {
     static std::vector<std::string> s = {"16:9", "16:10", "21:9", "32:9"};
@@ -1407,6 +1420,7 @@ struct UI {
       RGB subc = sel ? TEXT : state == "untested" ? WARN : state == "no" ? FAINT : DIM;
       text(cr, sub, x + sw / 2, sy + sh * 0.6, sh * 0.22, false, (en || sel) ? subc : FAINT, -1, 1);
       if (!live_) hits.push_back({HIT_SEG, row, c, x, sy, sw, sh});
+      seen.push_back({HIT_SEG, row, c, x, sy, sw, sh});
     }
     rrect(cr, sx, sy, 4 * sw, sh, 10);
     fill(cr, BORDER);
@@ -1416,6 +1430,7 @@ struct UI {
 
   void draw(cairo_t* cr) {
     hits.clear();
+    seen.clear();
     fill(cr, BG);
     cairo_paint(cr);
 
@@ -1591,6 +1606,7 @@ struct UI {
         box(cr, bx, by, bw, bh, 10, hv ? PANEL : PANEL2, BORDER, 1.5);
         label(cr, "Report", bx, by, bw, bh, 24, false, TEXT);
         if (!clipped) hits.push_back({HIT_REPORT, (int)i, 0, bx, by, bw, bh});
+        seen.push_back({HIT_REPORT, (int)i, 0, bx, by, bw, bh});
       }
       double sw = 158, sh = 92, sx = CARD_RIGHT - 22 - 4 * sw, sy = y + (cardH - sh) / 2;
       drawPicker(cr, g, (int)i, sx, sy, sw, sh, y < top - 4 || y + cardH > bottom + 4);
@@ -1602,13 +1618,20 @@ struct UI {
     if (reporting) drawReport(cr);
     if (closing) drawClosing(cr);
 
-    // Bottom bar: what just happened, and Details
-    text(cr, msg, 70, 1000, 26, false, msgErr ? WARN : CYAN, 1520, 0, 2);
+    // Bottom bar: what just happened, and Details. The pointing hint says how to pick with the controller in use.
+    std::string hint = msg;
+    if (msg == "Point at a size to pick it." && padMode == 1)
+      hint = "Press A (Cross) to pick. B (Circle) goes back.";
+    else if (msg == "Point at a size to pick it." && padMode == 2)
+      hint = "Move the cursor with the touchpad. Press the pad in to pick.";
+    text(cr, hint, 70, 1000, 26, false, msgErr ? WARN : CYAN, 1520, 0, 2);
     double dx = 1650, dy = 990, dw = 200, dh = 66;
     bool hd = hoverKind == HIT_DETAILS && !reporting && !closing;
     box(cr, dx, dy, dw, dh, 10, hd ? PANEL : PANEL2, BORDER, 2);
     label(cr, details ? "Back" : "Details", dx, dy, dw, dh, 28, false, TEXT);   // "Close" means closing Fratio
     hits.push_back({HIT_DETAILS, 0, 0, dx, dy, dw, dh});
+    syncFocus();
+    drawPads(cr);
   }
 
   // The alphabet strip right of the list. Letters near the pointer swell a little and slide out, a big bubble shows
@@ -1773,6 +1796,309 @@ struct UI {
     cairo_restore(cr);
   }
 
+  // ------------------------------------------------------------------------------- controllers (pads.h)
+  int panelId() const { return closing ? 3 : reporting ? 2 : details ? 1 : 0; }
+  static bool same(const Hit& a, const Hit& b) { return a.kind == b.kind && a.row == b.row && a.col == b.col; }
+  static const Hit* findIn(const std::vector<Hit>& v, const Hit& f) {
+    for (auto& h : v)
+      if (same(h, f)) return &h;
+    return nullptr;
+  }
+  static bool listKind(const Hit& h) { return (h.kind == HIT_SEG || h.kind == HIT_REPORT) && h.row >= 0; }
+  // What the highlight can land on: the open panel's buttons, or everything on the page.
+  bool focusable(const Hit& h) const {
+    if (h.kind == HIT_PANEL || h.kind == HIT_INDEX) return false;
+    if (closing) return h.kind == HIT_CYES || h.kind == HIT_CRESTART || h.kind == HIT_CNO;
+    if (reporting) return h.kind == HIT_RSHAPE || h.kind == HIT_RCHIP || h.kind == HIT_RSEND || h.kind == HIT_RCANCEL;
+    if (details) return h.kind == HIT_DETAILS;
+    return true;
+  }
+  void setHover() {
+    hoverKind = hasFocus ? focus.kind : -1;
+    hoverRow = focus.row;
+    hoverCol = focus.col;
+  }
+  // Where the highlight starts: Cancel in "Close Fratio?", the first answer in Report, Back in Details, and on the
+  // page the picked shape of the first game in view.
+  void pickFocus() {
+    const Hit *best = nullptr, *first = nullptr, *firstSeg = nullptr, *pickedSeg = nullptr, *master = nullptr;
+    int p = panelId(), firstRow = -1;
+    auto inst = installed();
+    for (auto& h : hits) {
+      if (!focusable(h)) continue;
+      if (!first) first = &h;
+      if ((p == 3 && h.kind == HIT_CNO) || (p == 2 && h.kind == HIT_RCHIP && h.row == 0 && h.col == 0) ||
+          (p == 1 && h.kind == HIT_DETAILS)) {
+        best = &h;
+        break;
+      }
+      if (h.kind == HIT_MASTER) master = &h;
+      if (p == 0 && h.kind == HIT_SEG) {   // the cards come in order, so the first one is the game at the top
+        if (firstRow < 0) firstRow = h.row;
+        if (h.row == firstRow) {
+          if (!firstSeg) firstSeg = &h;
+          if (h.row < (int)inst.size() && shapes()[h.col] == picked(m.games[inst[h.row]])) pickedSeg = &h;
+        }
+      }
+    }
+    if (!best) best = pickedSeg ? pickedSeg : firstSeg ? firstSeg : master ? master : first;
+    hasFocus = best != nullptr;
+    if (best) focus = *best;
+    setHover();
+  }
+  // The nearest button to a point (the cursor going back to a highlight, or the highlight's game scrolled away).
+  void focusNear(double x, double y) {
+    const Hit* best = nullptr;
+    double bd = 1e18;
+    for (auto& h : hits) {
+      if (!focusable(h)) continue;
+      double dx = std::max({h.x - x, 0.0, x - (h.x + h.w)}), dy = std::max({h.y - y, 0.0, y - (h.y + h.h)});
+      if (dx * dx + dy * dy < bd) { bd = dx * dx + dy * dy; best = &h; }
+    }
+    hasFocus = best != nullptr;
+    if (best) focus = *best;
+    setHover();
+  }
+  // Glides the list so a game's card is all in view.
+  void showRow(int r) {
+    double top = r * (CARD_H + CARD_GAP), view = LIST_BOTTOM - LIST_TOP;
+    if (top < scrollTarget) scrollTarget = clampScroll(top);
+    else if (top + CARD_H > scrollTarget + view) scrollTarget = clampScroll(top + CARD_H - view);
+  }
+  // After each picture: a panel opened or closed, or the highlighted button went out of view.
+  void syncFocus() {
+    if (padMode != 1) return;
+    int p = panelId();
+    if (p != focusPanel) {
+      if (focusPanel == 0 && hasFocus) { pageFocus = focus; hadPageFocus = true; }
+      hasFocus = false;
+      if (p == 0 && hadPageFocus) { focus = pageFocus; hasFocus = true; }
+      if (p == 0) hadPageFocus = false;
+      focusPanel = p;
+    }
+    if (hasFocus && (findIn(hits, focus) || (listKind(focus) && findIn(seen, focus)))) return;
+    if (hasFocus && listKind(focus) && std::fabs(scrollTarget - scroll) > 0.5) return;   // the list is gliding to it
+    double fx = focus.x + focus.w / 2, fy = focus.y + focus.h / 2;
+    if (hasFocus && focus.w > 0) focusNear(fx, fy);
+    else pickFocus();
+    redrawSoon = true;
+  }
+  // The d-pad or stick: the next button that way. Up and down in the list go game by game, gliding it along.
+  void padMove(int dir) {
+    if (padMode != 1) {
+      bool fromCursor = padMode == 2;
+      padMode = 1;
+      focusPanel = panelId();
+      if (fromCursor) focusNear(curX, curY);
+      if (!hasFocus || !(findIn(hits, focus) || findIn(seen, focus))) pickFocus();
+      return;   // the first press shows where the highlight is
+    }
+    const Hit* cur = findIn(hits, focus);
+    if (!cur) cur = findIn(seen, focus);
+    if (!cur) { pickFocus(); return; }
+    Hit c = *cur;
+    bool vertical = dir == pads::UP || dir == pads::DOWN;
+    if (vertical && !panel() && listKind(c)) {
+      int n = (int)installed().size(), r = c.row + (dir == pads::DOWN ? 1 : -1);
+      if (r >= n) return;
+      if (r >= 0) {
+        focus = {c.kind, r, c.col, c.x, c.y + (r - c.row) * (CARD_H + CARD_GAP), c.w, c.h};
+        showRow(r);
+        setHover();
+        return;
+      }
+    }
+    const Hit* best = nullptr;
+    double bs = 1e18, cx = c.x + c.w / 2, cy = c.y + c.h / 2;
+    auto gap = [](double a, double aw, double b, double bw) { return std::max(0.0, std::max(a, b) - std::min(a + aw, b + bw)); };
+    for (auto& h : hits) {
+      if (!focusable(h) || same(h, c)) continue;
+      double hx = h.x + h.w / 2, hy = h.y + h.h / 2, along, across, off;
+      switch (dir) {
+        case pads::UP: along = c.y - (h.y + h.h); off = hy - cy; break;
+        case pads::DOWN: along = h.y - (c.y + c.h); off = hy - cy; break;
+        case pads::LEFT: along = c.x - (h.x + h.w); off = hx - cx; break;
+        default: along = h.x - (c.x + c.w); off = hx - cx; break;
+      }
+      if ((dir == pads::UP || dir == pads::LEFT) ? off >= -1 : off <= 1) continue;   // not that way
+      across = vertical ? gap(c.x, c.w, h.x, h.w) : gap(c.y, c.h, h.y, h.h);
+      if (!vertical && across > 0) continue;   // left and right stay in the same row
+      double sc = std::max(0.0, along) + 3 * across + 0.05 * (vertical ? std::fabs(hx - cx) : std::fabs(hy - cy));
+      if (sc < bs) { bs = sc; best = &h; }
+    }
+    if (best) {
+      focus = *best;
+      setHover();
+    }
+  }
+  // A / Cross: presses what the highlight (or the cursor) is on.
+  void padPress(Clock::time_point tnow) {
+    if (padMode == 2) {
+      pointerDown(curX, curY, tnow);
+      pointerUp(curX, curY, tnow);
+      return;
+    }
+    if (padMode != 1 || !hasFocus) { padMove(pads::DOWN); return; }
+    if (const Hit* h = findIn(hits, focus)) {
+      Hit hh = *h;
+      activate(hh);
+    }
+  }
+  // B / Circle: closes the open panel.
+  void padBack() {
+    if (closing) closing = false;
+    else if (reporting) reporting = false;
+    else if (details) details = false;
+  }
+  // The bumpers: a page of games up or down.
+  void padPage(int dir) {
+    int per = std::max(1, (int)((LIST_BOTTOM - LIST_TOP) / (CARD_H + CARD_GAP)));
+    if (panel()) return;
+    if (padMode == 1 && hasFocus && listKind(focus)) {
+      int n = (int)installed().size(), r = std::max(0, std::min(n - 1, focus.row + (dir > 0 ? per : -per)));
+      focus.row = r;
+      focus.w = 0;   // its place on the page isn't known until the next picture
+      showRow(r);
+      setHover();
+      return;
+    }
+    scrollTarget = clampScroll(scrollTarget + dir * per * (CARD_H + CARD_GAP));
+  }
+  void padCursor(double dx, double dy, Clock::time_point tnow) {
+    if (padMode != 2) {
+      if (padMode == 1 && hasFocus && focus.w > 0) { curX = focus.x + focus.w / 2; curY = focus.y + focus.h / 2; }
+      padMode = 2;
+    }
+    curX = std::max(0.0, std::min(LW - 1, curX + dx));
+    curY = std::max(0.0, std::min(LH - 1, curY + dy));
+    pointerMove(curX, curY, tnow);
+  }
+  // One thing a controller did. Returns true: the picture changes.
+  bool padAct(const pads::Action& a, Clock::time_point tnow) {
+    switch (a.a) {
+      case pads::UP: case pads::DOWN: case pads::LEFT: case pads::RIGHT: padMove(a.a); break;
+      case pads::PRESS: padPress(tnow); break;
+      case pads::BACK: padBack(); break;
+      case pads::PAGE_UP: padPage(-1); break;
+      case pads::PAGE_DOWN: padPage(1); break;
+      case pads::SCROLL:
+        if (!panel()) scrollTarget = clampScroll(scrollTarget + a.dy);
+        break;
+      case pads::CURSOR: padCursor(a.dx, a.dy, tnow); break;
+      case pads::CLICK_DOWN:
+        if (padMode != 2) padCursor(0, 0, tnow);
+        curDown = true;
+        pointerDown(curX, curY, tnow);
+        break;
+      case pads::CLICK_UP:
+        curDown = false;
+        if (padMode == 2) pointerUp(curX, curY, tnow);
+        break;
+    }
+    return true;
+  }
+
+  // The pointer on the page (the laser, or a touchpad's cursor): hover, the list dragged like a phone's, the
+  // alphabet strip, and a click.
+  bool pointerMove(double x, double y, Clock::time_point tnow) {
+    bool changed = false;
+    Hit h;
+    bool panels = panel();
+    bool onStrip = !panels && x >= INDEX_X && y >= LIST_TOP && y <= LIST_BOTTOM;
+    int k = -1, r = -1, c = -1;
+    if (hitAt(x, y, h)) { k = h.kind; r = h.row; c = h.col; }
+    if (k != hoverKind || r != hoverRow || c != hoverCol) changed = true;
+    hoverKind = k; hoverRow = r; hoverCol = c;
+    double iy = onStrip || scrubbing ? std::max(LIST_TOP, std::min(LIST_BOTTOM - 1, y)) : -1;
+    if (iy != indexY) { indexY = iy; changed = true; }
+    if (scrubbing) jumpToLetter(letterAtY(iy));
+    if (pressed && !scrubbing && !panels) {
+      // Dragging the list like a phone: it only counts once the pointer moved a little, so a click stays a click.
+      if (!dragging && std::fabs(y - pressY) > 14) dragging = true;
+      if (dragging) {
+        double dt = std::max(1e-3, secs(lastDragT, tnow));
+        dragVel = 0.6 * dragVel + 0.4 * ((y - lastDragY) / dt);
+        lastDragY = y;
+        lastDragT = tnow;
+        scroll = scrollTarget = clampScroll(pressScroll - (y - pressY));
+        changed = true;
+      }
+    }
+    return changed;
+  }
+  void pointerDown(double x, double y, Clock::time_point tnow) {
+    bool panels = panel();
+    bool onStrip = !panels && x >= INDEX_X && y >= LIST_TOP && y <= LIST_BOTTOM;
+    bool onList = !panels && x < INDEX_X && y >= LIST_TOP - 6 && y <= LIST_BOTTOM + 6;
+    pressed = true;
+    dragging = false;
+    pressY = lastDragY = y;
+    pressScroll = scroll;
+    dragVel = 0;
+    lastDragT = tnow;
+    if (onStrip) {
+      scrubbing = true;
+      indexY = y;
+      jumpToLetter(letterAtY(y));
+    } else if (!onList) {
+      pressed = false;  // only the list drags
+    }
+  }
+  void pointerUp(double x, double y, Clock::time_point tnow) {
+    Hit h;
+    bool onStrip = !panel() && x >= INDEX_X && y >= LIST_TOP && y <= LIST_BOTTOM;
+    if (scrubbing) {
+      scrubbing = false;
+      indexY = onStrip ? y : -1;
+    } else if (dragging) {
+      // A fling: the list carries on a little in the direction it was moving, then glides to a stop.
+      if (secs(lastDragT, tnow) < 0.12) scrollTarget = clampScroll(scroll - dragVel * 0.35);
+    } else if (hitAt(x, y, h)) {
+      activate(h);
+    } else if (details) {
+      details = false;
+    }
+    pressed = dragging = false;
+  }
+
+  // The highlight (a cyan outline) and the touchpad's cursor (a ring, orange while the pad is pressed in).
+  void drawPads(cairo_t* cr) {
+    if (padMode == 1 && hasFocus) {
+      const Hit* f = findIn(hits, focus);
+      bool clip = false;
+      if (!f) { f = findIn(seen, focus); clip = true; }
+      if (f) {
+        cairo_save(cr);
+        if (clip) {
+          cairo_rectangle(cr, 0, LIST_TOP - 6, LW, LIST_BOTTOM - LIST_TOP + 12);
+          cairo_clip(cr);
+        }
+        rrect(cr, f->x - 6, f->y - 6, f->w + 12, f->h + 12, 14);
+        fill(cr, BG, 0.8);
+        cairo_set_line_width(cr, 9);
+        cairo_stroke_preserve(cr);
+        fill(cr, CYAN);
+        cairo_set_line_width(cr, 5);
+        cairo_stroke(cr);
+        cairo_restore(cr);
+      }
+    }
+    if (padMode == 2) {
+      RGB c = curDown ? WARN : TEXT;
+      cairo_arc(cr, curX, curY, 17, 0, 2 * M_PI);
+      fill(cr, BG, 0.7);
+      cairo_set_line_width(cr, 10);
+      cairo_stroke(cr);
+      cairo_arc(cr, curX, curY, 17, 0, 2 * M_PI);
+      fill(cr, c);
+      cairo_set_line_width(cr, 4.5);
+      cairo_stroke(cr);
+      cairo_arc(cr, curX, curY, 4, 0, 2 * M_PI);
+      fill(cr, c);
+      cairo_fill(cr);
+    }
+  }
+
   bool hitAt(double lx, double ly, Hit& out) const {
     for (auto& h : hits)
       if (lx >= h.x && lx < h.x + h.w && ly >= h.y && ly < h.y + h.h) {
@@ -1836,6 +2162,40 @@ static cairo_surface_t* renderIcon(int S) {
 }
 
 // ---------------------------------------------------------------------------------------------------- self-test
+// A made-up list of games, for the self-test and the layout check: short texts, or the longest there are.
+static const std::string LONG = "The Extraordinarily Long Adventures of Captain Wigglesworth and the Überschallgeschwindigkeit Definitive "
+                         "Remastered Game of the Year Edition";
+static void fillTest(UI& ui, bool lng) {
+  ui.m.loaded = true;
+  ui.m.defShape = lng ? "16:10" : "16:9";
+  ui.m.defCount = lng ? 1888 : 0;
+  for (int i = 0; i < 12; i++) {
+    GameRow g;
+    g.id = 100 + i;
+    g.name = std::string(1, (char)('A' + i * 2)) + (lng ? " " + LONG : "");
+    g.cur = g.choice = lng ? "16:10" : "16:9";
+    g.installed = g.ready = true;
+    g.running = lng && i == 1;
+    g.text = lng ? "Set to 16:10. Unity: Fratio tells it the size as it starts. PCGamingWiki: draws ultrawide. Frame Verified. "
+                   "(16:10 not tried on this game yet.) Follows Every game. And a good deal more than fits on the line." : "Normal 16:9.";
+    g.credits = lng ? "Aspect-ratio fix by Somebody With A Long Name (MIT), from AnyAspectRatio by TLin-Y; mod loader BepInEx "
+                      "(LGPL-2.1); ultra-wide mod by p1xel8ted (GPL-3.0); and everyone who tested it on their own machines." : "";
+    for (const char* sh : {"16:9", "16:10", "21:9", "32:9"}) g.sizes.push_back({sh, i % 2 ? "untested" : "no"});
+    if (lng) g.community["16:10"] = "1888 of 1999 say it looks right, often unplayable";
+    if (lng) g.mine = "Cut off or zoomed in, unplayable (2026-12-16)";
+    ui.m.games.push_back(g);
+  }
+  for (int i = 0; i < 60; i++) ui.m.log.push_back("2026-12-16 17:00:00 " + (lng ? LONG + ": " + LONG : std::string("ok")));
+  ui.msg = lng ? LONG + " is running. Its screen already follows what it draws; a new size is used when it next starts. Close it "
+                        "first (Steam button, then Exit game) to change it." : "Done.";
+  if (lng) {
+    ui.m.askId = 1; ui.m.askName = LONG; ui.m.askShape = "16:10";
+    ui.live.app = 101; ui.live.name = LONG; ui.live.w = 5120; ui.live.h = 1440; ui.live.good = true;
+    ui.live.line = "Draws 16:9 with black sides inside 5120x1440, so the screen stays 16:9. And then some more words, in case a line "
+                   "ever grows past what is there today, which is how texts end up on top of each other.";
+  }
+}
+
 static int selftest() {
   int fails = 0;
   auto check = [&](bool ok, const char* what) {
@@ -1882,6 +2242,179 @@ static int selftest() {
   paint(0, 0, W, H, true, 0);
   check(run(0.9f) == Seen::Fills, "16:10 drawn edge to edge: fills");
   check(run(1.01f) == Seen::Unclear, "nearly 16:9: too thin to judge");
+
+  // Controllers (pads.h), with made-up events.
+  using pads::Action;
+  std::vector<Action> out;
+  auto one = [&](pads::Act a) { return out.size() == 1 && out[0].a == a; };
+  {
+    pads::Gamepad g;
+    g.abs(ABS_HAT0Y, 1);
+    g.sync(0, out);
+    check(one(pads::DOWN), "gamepad: d-pad down is one step down");
+    out.clear();
+    g.tick(0.3, 0.016, out);
+    check(out.empty(), "  held 0.3 s: no repeat yet");
+    g.tick(0.41, 0.016, out);
+    check(one(pads::DOWN), "  held 0.4 s: it repeats");
+    out.clear();
+    g.tick(0.53, 0.016, out);
+    check(one(pads::DOWN), "  then every 0.11 s");
+    out.clear();
+    g.abs(ABS_HAT0Y, 0);
+    g.sync(0.6, out);
+    g.tick(1.0, 0.016, out);
+    check(out.empty(), "  let go: it stops");
+    g.abs(ABS_Y, -30000);
+    g.sync(1.1, out);
+    check(one(pads::UP), "  left stick up: one step up");
+    out.clear();
+    g.abs(ABS_Y, -15000);
+    g.sync(1.15, out);
+    check(out.empty(), "  stick eased off a little: no second step");
+    g.abs(ABS_Y, 0);
+    g.sync(1.2, out);
+    g.key(BTN_SOUTH, 1, 2, out);
+    g.key(BTN_SOUTH, 0, 2, out);
+    check(one(pads::PRESS), "  A / Cross: one press");
+    out.clear();
+    g.key(BTN_EAST, 1, 2, out);
+    check(one(pads::BACK), "  B / Circle: back");
+    out.clear();
+    g.key(BTN_TR, 1, 2, out);
+    g.key(BTN_TR, 0, 2, out);
+    check(one(pads::PAGE_DOWN), "  right bumper: a page down");
+    out.clear();
+    g.abs(ABS_RY, 32767);
+    g.tick(3, 0.1, out);
+    check(one(pads::SCROLL) && out[0].dy > 200, "  right stick down: scrolls down");
+    out.clear();
+  }
+  {
+    pads::Touchpad t;
+    t.abs(ABS_MT_SLOT, 0);
+    t.abs(ABS_MT_TRACKING_ID, 5);
+    t.abs(ABS_MT_POSITION_X, 900);
+    t.abs(ABS_MT_POSITION_Y, 500);
+    t.sync(out);
+    check(out.empty(), "touchpad: a finger landing doesn't move the cursor");
+    t.abs(ABS_MT_POSITION_X, 1000);
+    t.sync(out);
+    check(one(pads::CURSOR) && std::fabs(out[0].dx - 100 * 1920 * pads::CURSOR_GAIN / 1919) < 0.5 && out[0].dy == 0,
+          "  one finger moves the cursor");
+    out.clear();
+    t.abs(ABS_MT_SLOT, 1);
+    t.abs(ABS_MT_TRACKING_ID, 6);
+    t.abs(ABS_MT_POSITION_X, 1200);
+    t.abs(ABS_MT_POSITION_Y, 500);
+    t.sync(out);
+    check(out.empty(), "  a second finger landing: nothing jumps");
+    t.abs(ABS_MT_SLOT, 0);
+    t.abs(ABS_MT_POSITION_Y, 400);
+    t.abs(ABS_MT_SLOT, 1);
+    t.abs(ABS_MT_POSITION_Y, 400);
+    t.sync(out);
+    check(one(pads::SCROLL) && out[0].dy > 0, "  two fingers up: the list follows them");
+    out.clear();
+    t.key(BTN_LEFT, 1, out);
+    t.key(BTN_LEFT, 0, out);
+    check(out.size() == 2 && out[0].a == pads::CLICK_DOWN && out[1].a == pads::CLICK_UP, "  pad pressed in: a click");
+    out.clear();
+  }
+  {
+    auto report = [](uint32_t b, int16_t ly, int16_t lpy, int16_t rpx) {
+      std::vector<uint8_t> d(64, 0);
+      d[0] = 0x45;
+      for (int i = 0; i < 4; i++) d[2 + i] = (uint8_t)(b >> (8 * i));
+      auto put = [&](size_t o, int16_t v) { d[o] = (uint8_t)v; d[o + 1] = (uint8_t)((uint16_t)v >> 8); };
+      put(12, ly);
+      put(20, lpy);
+      put(24, rpx);
+      return d;
+    };
+    pads::SteamPad sp;
+    pads::SteamState st;
+    auto feed = [&](const std::vector<uint8_t>& d, double now) {
+      if (pads::parseSteam(d.data(), d.size(), st)) sp.feed(st, now, out);
+    };
+    feed(report(0, 0, 0, 0), 0);
+    check(out.empty(), "Steam Controller: a still report does nothing");
+    feed(report(pads::SC_A, 0, 0, 0), 0.1);
+    check(one(pads::PRESS), "  A: press");
+    out.clear();
+    feed(report(0, 30000, 0, 0), 0.2);
+    check(one(pads::UP), "  left stick up: one step up");
+    out.clear();
+    feed(report(pads::SC_RPAD_TOUCH, 0, 0, 0), 0.3);
+    feed(report(pads::SC_RPAD_TOUCH, 0, 0, 6554), 0.31);
+    check(one(pads::CURSOR) && out[0].dx > 200 && out[0].dx < 240, "  right pad: moves the cursor");
+    out.clear();
+    feed(report(pads::SC_RPAD_TOUCH | pads::SC_RPAD_CLICK, 0, 0, 6554), 0.32);
+    check(one(pads::CLICK_DOWN), "  right pad pressed in: click");
+    out.clear();
+    feed(report(pads::SC_LPAD_TOUCH, 0, 0, 0), 0.4);
+    out.clear();
+    feed(report(pads::SC_LPAD_TOUCH, 0, 6554, 0), 0.41);
+    check(one(pads::SCROLL) && out[0].dy > 250, "  left pad, finger up: the list follows it");
+    out.clear();
+    std::vector<uint8_t> other(64, 0);
+    other[0] = 0x79;
+    check(!pads::parseSteam(other.data(), other.size(), st), "  other reports (battery and so on) are ignored");
+  }
+  {  // the highlight in the tab
+    UI ui;
+    fillTest(ui, false);
+    auto tn = Clock::now();
+    auto draw = [&] {
+      ui.scroll = ui.scrollTarget;   // no gliding in a test
+      cairo_surface_t* sf = renderPage(ui, TEX_W, TEX_H);
+      cairo_surface_destroy(sf);
+    };
+    auto act = [&](pads::Act a) { ui.padAct(Action{a}, tn); draw(); };
+    draw();
+    act(pads::DOWN);
+    check(ui.padMode == 1 && ui.hasFocus && ui.focus.kind == HIT_SEG && ui.focus.row == 0 && ui.focus.col == 0,
+          "tab: the first press shows the highlight on the first game's shape");
+    for (int i = 0; i < 6; i++) act(pads::DOWN);
+    check(ui.focus.kind == HIT_SEG && ui.focus.row == 6 && ui.scroll > 0 && UI::findIn(ui.hits, ui.focus),
+          "  down six times: the seventh game, the list moved along, its card all in view");
+    act(pads::RIGHT);
+    check(ui.focus.kind == HIT_SEG && ui.focus.row == 6 && ui.focus.col == 1, "  right: the next shape");
+    act(pads::LEFT);
+    act(pads::LEFT);
+    check(ui.focus.kind == HIT_REPORT && ui.focus.row == 6, "  left past 16:9: the game's Report button");
+    for (int i = 0; i < 7; i++) act(pads::UP);
+    check(ui.focus.kind == HIT_DEFAULT && ui.scroll == 0, "  up past the first game: out of the list, to Every game");
+    act(pads::PAGE_DOWN);
+    check(ui.scroll > 0 && ui.focus.kind == HIT_DEFAULT, "  a bumper off the list: the list moves a page");
+    for (auto& h : ui.hits)
+      if (h.kind == HIT_CLOSE) ui.focus = h;
+    act(pads::PRESS);
+    check(ui.closing && ui.focus.kind == HIT_CNO, "  Close pressed: the question opens, the highlight on Cancel");
+    act(pads::LEFT);
+    check(ui.focus.kind == HIT_CRESTART, "  left: Restart it");
+    act(pads::BACK);
+    check(!ui.closing && ui.focus.kind == HIT_CLOSE, "  B: the question closes, the highlight back on Close");
+    ui.openReport(ui.m.games[0].id, ui.m.games[0].name, "16:9");
+    draw();
+    check(ui.focus.kind == HIT_RCHIP && ui.focus.row == 0 && ui.focus.col == 0, "  Report opens: the first answer");
+    act(pads::DOWN);
+    check(ui.focus.kind == HIT_RCHIP && ui.focus.row == 1, "  down: the next question");
+    act(pads::PRESS);
+    check(ui.rAns[1] == ui.focus.col, "  A picks that answer");
+    act(pads::BACK);
+    check(!ui.reporting, "  B: Report closes");
+    act(pads::CURSOR);   // a touchpad: the cursor appears where the highlight was
+    check(ui.padMode == 2, "  a touchpad: the cursor takes over");
+    for (auto& h : ui.hits)
+      if (h.kind == HIT_CLOSE) { ui.curX = h.x + h.w / 2; ui.curY = h.y + h.h / 2; }
+    ui.padAct(Action{pads::CURSOR, 0.5, 0}, tn);
+    check(ui.hoverKind == HIT_CLOSE, "  the cursor over Close: Close lights up");
+    act(pads::CLICK_DOWN);
+    act(pads::CLICK_UP);
+    check(ui.closing, "  the pad pressed in: Close is clicked");
+    act(pads::BACK);
+  }
   printf(fails ? "%d FAILED\n" : "ALL PASSED\n", fails);
   return fails;
 }
@@ -1940,38 +2473,7 @@ static int layoutCheck(const std::string& shots) {
     for (auto& b : bad) printf("        %s\n", b.c_str());
     fails += !bad.empty();
   };
-  const std::string LONG = "The Extraordinarily Long Adventures of Captain Wigglesworth and the Überschallgeschwindigkeit Definitive "
-                           "Remastered Game of the Year Edition";
-  auto fillIn = [&](UI& ui, bool lng) {
-    ui.m.loaded = true;
-    ui.m.defShape = lng ? "16:10" : "16:9";
-    ui.m.defCount = lng ? 1888 : 0;
-    for (int i = 0; i < 12; i++) {
-      GameRow g;
-      g.id = 100 + i;
-      g.name = std::string(1, (char)('A' + i * 2)) + (lng ? " " + LONG : "");
-      g.cur = g.choice = lng ? "16:10" : "16:9";
-      g.installed = g.ready = true;
-      g.running = lng && i == 1;
-      g.text = lng ? "Set to 16:10. Unity: Fratio tells it the size as it starts. PCGamingWiki: draws ultrawide. Frame Verified. "
-                     "(16:10 not tried on this game yet.) Follows Every game. And a good deal more than fits on the line." : "Normal 16:9.";
-      g.credits = lng ? "Aspect-ratio fix by Somebody With A Long Name (MIT), from AnyAspectRatio by TLin-Y; mod loader BepInEx "
-                        "(LGPL-2.1); ultra-wide mod by p1xel8ted (GPL-3.0); and everyone who tested it on their own machines." : "";
-      for (const char* sh : {"16:9", "16:10", "21:9", "32:9"}) g.sizes.push_back({sh, i % 2 ? "untested" : "no"});
-      if (lng) g.community["16:10"] = "1888 of 1999 say it looks right, often unplayable";
-      if (lng) g.mine = "Cut off or zoomed in, unplayable (2026-12-16)";
-      ui.m.games.push_back(g);
-    }
-    for (int i = 0; i < 60; i++) ui.m.log.push_back("2026-12-16 17:00:00 " + (lng ? LONG + ": " + LONG : std::string("ok")));
-    ui.msg = lng ? LONG + " is running. Its screen already follows what it draws; a new size is used when it next starts. Close it "
-                          "first (Steam button, then Exit game) to change it." : "Done.";
-    if (lng) {
-      ui.m.askId = 1; ui.m.askName = LONG; ui.m.askShape = "16:10";
-      ui.live.app = 101; ui.live.name = LONG; ui.live.w = 5120; ui.live.h = 1440; ui.live.good = true;
-      ui.live.line = "Draws 16:9 with black sides inside 5120x1440, so the screen stays 16:9. And then some more words, in case a line "
-                     "ever grows past what is there today, which is how texts end up on top of each other.";
-    }
-  };
+  auto fillIn = fillTest;
   for (int lng = 0; lng < 2; lng++) {
     std::string n = lng ? "long texts" : "short texts";
     { UI ui; fillIn(ui, lng); page(n, ui); }
@@ -2068,7 +2570,7 @@ int main(int argc, char** argv) {
   g_appDir = exeDir();
   g_data = g_appDir + "/data";
   mkdir(g_data.c_str(), 0755);
-  std::string shot, liveText;
+  std::string shot, liveText, shotPad, shotCursor;
   long shotReport = 0;
   double shotIndexY = -1, shotScroll = 0;
   bool shotDetails = false, shotClosing = false, open = false;
@@ -2103,6 +2605,26 @@ int main(int argc, char** argv) {
       return 0;
     }
     if (a == "--live") { fputs(readFile(g_data + "/live.txt").c_str(), stdout); return 0; }
+    if (a == "--pads") {  // the controllers Fratio finds here, then what they do for a while (tests, and to check one)
+      double secsFor = i + 1 < argc ? atof(argv[i + 1]) : 10;
+      pads::Pads p;
+      p.logLine = [](const char* s) { printf("%s\n", s); fflush(stdout); };
+      p.scan();
+      if (p.devs.empty()) printf("no controllers found\n");
+      auto st = Clock::now(), last = st, lastScan = st;
+      while (secs(st, Clock::now()) < secsFor) {
+        auto now = Clock::now();
+        if (secs(lastScan, now) > 2) { p.scan(); lastScan = now; }
+        for (auto& act : p.poll(secs(st, now), std::min(0.1, secs(last, now)))) {
+          if (act.a == pads::SCROLL || act.a == pads::CURSOR) printf("%s %.0f %.0f\n", pads::actName(act.a), act.dx, act.dy);
+          else printf("%s\n", pads::actName(act.a));
+          fflush(stdout);
+        }
+        last = now;
+        usleep(10000);
+      }
+      return 0;
+    }
     if (a == "--icon" && i + 1 < argc) {  // the picture SteamVR's app list and the + menu show (install.sh)
       cairo_surface_t* ic = renderIcon(256);
       bool ok = cairo_surface_write_to_png(ic, argv[i + 1]) == CAIRO_STATUS_SUCCESS;
@@ -2120,6 +2642,8 @@ int main(int argc, char** argv) {
     else if (a == "--report" && i + 1 < argc) shotReport = atol(argv[++i]);
     else if (a == "--index-y" && i + 1 < argc) shotIndexY = atof(argv[++i]);  // as if pointing at the strip there
     else if (a == "--scroll" && i + 1 < argc) shotScroll = atof(argv[++i]);
+    else if (a == "--pad" && i + 1 < argc) shotPad = argv[++i];               // e.g. down,down,right: the highlight
+    else if (a == "--pad-cursor" && i + 1 < argc) shotCursor = argv[++i];     // x,y on the 1920x1080 page, ,down
     else if (a == "--open") open = true;
   }
   cleanChildEnv();
@@ -2152,6 +2676,33 @@ int main(int argc, char** argv) {
         ui.openReport(g.id, g.name, g.cur);
         ui.rAns[0] = 0;  // as if "Looks right" was tapped
       }
+    if (!shotPad.empty() || !shotCursor.empty()) {  // a controller: the highlight moved, or the touchpad's cursor
+      cairo_surface_destroy(renderPage(ui, TEX_W, TEX_H));
+      static const std::map<std::string, pads::Act> words = {{"up", pads::UP}, {"down", pads::DOWN}, {"left", pads::LEFT},
+          {"right", pads::RIGHT}, {"press", pads::PRESS}, {"back", pads::BACK}, {"pageup", pads::PAGE_UP}, {"pagedown", pads::PAGE_DOWN}};
+      for (auto& w : split(shotPad, ',')) {
+        auto f = words.find(w);
+        if (f == words.end()) continue;
+        if (f->second == pads::PRESS) {  // only what can't change a game: a picture must never set a shape
+          const Hit* h = UI::findIn(ui.hits, ui.focus);
+          if (h && (h->kind == HIT_SEG || h->kind == HIT_DEFAULT || h->kind == HIT_MASTER || h->kind == HIT_RSEND ||
+                    h->kind == HIT_CYES || h->kind == HIT_CRESTART || h->kind == HIT_RESTART))
+            continue;
+        }
+        ui.padAct(pads::Action{f->second}, Clock::now());
+        ui.scroll = ui.scrollTarget;
+        cairo_surface_destroy(renderPage(ui, TEX_W, TEX_H));
+      }
+      if (!shotCursor.empty()) {
+        auto f = split(shotCursor, ',');
+        ui.padMode = 2;
+        ui.curX = atof(f[0].c_str());
+        ui.curY = f.size() > 1 ? atof(f[1].c_str()) : LH / 2;
+        ui.curDown = f.size() > 2 && f[2] == "down";
+        ui.pointerMove(ui.curX, ui.curY, Clock::now());
+      }
+      ui.scroll = ui.scrollTarget;
+    }
     cairo_surface_t* s = renderPage(ui, TEX_W, TEX_H);
     cairo_status_t st = cairo_surface_write_to_png(s, shot.c_str());
     cairo_surface_destroy(s);
@@ -2240,6 +2791,11 @@ int main(int argc, char** argv) {
   uint32_t lastLiveApp = 0;
   auto lastFrame = Clock::now();
   auto lastSync = Clock::now() - std::chrono::seconds(580);  // the first one about 20 s after start
+  pads::Pads ctrls;
+  ctrls.logLine = [](const char* s) { logf("%s", s); };
+  bool padsOpen = false;
+  auto t0 = Clock::now(), lastPadScan = t0, lastPadPoll = t0, padsOpenedAt = t0, lastPadAct = t0 - std::chrono::seconds(9);
+  double laserX = -1, laserY = -1;   // where the laser was when a controller took the tab
   while (!g_stop) {
     vr::VREvent_t ev;
     while (vr::VRSystem()->PollNextEvent(&ev, sizeof ev)) {
@@ -2250,68 +2806,33 @@ int main(int argc, char** argv) {
     }
     while (O->PollNextOverlayEvent(dash, &ev, sizeof ev)) {
       double x = ev.data.mouse.x, y = LH - ev.data.mouse.y;  // SteamVR's mouse counts y from the bottom
-      Hit h;
-      bool panels = ui.panel();
-      bool onStrip = !panels && x >= INDEX_X && y >= LIST_TOP && y <= LIST_BOTTOM;
-      bool onList = !panels && x < INDEX_X && y >= LIST_TOP - 6 && y <= LIST_BOTTOM + 6;
       auto tnow = Clock::now();
+      if (ui.padMode != 0 && (ev.eventType == vr::VREvent_MouseMove || ev.eventType == vr::VREvent_FocusLeave)) {
+        // A controller has the tab: the laser takes it back only when it really moves (a hand resting with the laser
+        // on the tab still sends a stream of small moves) or its trigger is pulled.
+        if (ev.eventType == vr::VREvent_FocusLeave) continue;
+        if (laserX < 0) { laserX = x; laserY = y; }
+        if (std::hypot(x - laserX, y - laserY) < 40) continue;
+        ui.padMode = 0;
+        ui.curDown = false;
+        dirty = true;
+      }
       switch (ev.eventType) {
-        case vr::VREvent_MouseMove: {
-          int k = -1, r = -1, c = -1;
-          if (ui.hitAt(x, y, h)) { k = h.kind; r = h.row; c = h.col; }
-          if (k != ui.hoverKind || r != ui.hoverRow || c != ui.hoverCol) dirty = true;
-          ui.hoverKind = k; ui.hoverRow = r; ui.hoverCol = c;
-          double iy = onStrip || ui.scrubbing ? std::max(LIST_TOP, std::min(LIST_BOTTOM - 1, y)) : -1;
-          if (iy != ui.indexY) { ui.indexY = iy; dirty = true; }
-          if (ui.scrubbing) ui.jumpToLetter(ui.letterAtY(iy));
-          if (ui.pressed && !ui.scrubbing && !panels) {
-            // Dragging the list like a phone: it only counts once the pointer moved a little, so a click stays a click.
-            if (!ui.dragging && std::fabs(y - ui.pressY) > 14) ui.dragging = true;
-            if (ui.dragging) {
-              double dt = std::max(1e-3, secs(ui.lastDragT, tnow));
-              ui.dragVel = 0.6 * ui.dragVel + 0.4 * ((y - ui.lastDragY) / dt);
-              ui.lastDragY = y;
-              ui.lastDragT = tnow;
-              ui.scroll = ui.scrollTarget = ui.clampScroll(ui.pressScroll - (y - ui.pressY));
-              dirty = true;
-            }
-          }
+        case vr::VREvent_MouseMove:
+          if (ui.pointerMove(x, y, tnow)) dirty = true;
           break;
-        }
         case vr::VREvent_MouseButtonDown:
-          ui.pressed = true;
-          ui.dragging = false;
-          ui.pressY = ui.lastDragY = y;
-          ui.pressScroll = ui.scroll;
-          ui.dragVel = 0;
-          ui.lastDragT = tnow;
-          if (onStrip) {
-            ui.scrubbing = true;
-            ui.indexY = y;
-            ui.jumpToLetter(ui.letterAtY(y));
-            dirty = true;
-          } else if (!onList) {
-            ui.pressed = false;  // only the list drags
-          }
+          if (ui.padMode != 0) { ui.padMode = 0; ui.curDown = false; }
+          ui.pointerDown(x, y, tnow);
+          dirty = true;
           break;
         case vr::VREvent_MouseButtonUp:
-          if (ui.scrubbing) {
-            ui.scrubbing = false;
-            ui.indexY = onStrip ? y : -1;
-          } else if (ui.dragging) {
-            // A fling: the list carries on a little in the direction it was moving, then glides to a stop.
-            if (secs(ui.lastDragT, tnow) < 0.12) ui.scrollTarget = ui.clampScroll(ui.scroll - ui.dragVel * 0.35);
-          } else if (ui.hitAt(x, y, h)) {
-            ui.activate(h);
-          } else if (ui.details) {
-            ui.details = false;
-          }
-          ui.pressed = ui.dragging = false;
+          ui.pointerUp(x, y, tnow);
           dirty = true;
           break;
         case vr::VREvent_ScrollSmooth:
         case vr::VREvent_ScrollDiscrete:
-          if (!panels) {
+          if (!ui.panel()) {
             ui.scrollTarget = ui.clampScroll(ui.scrollTarget - ev.data.scroll.ydelta * 160);
             dirty = true;
           }
@@ -2346,6 +2867,30 @@ int main(int argc, char** argv) {
       if (!ui.job.busy) { ui.job.start("status", "status", 0); lastStatus = now; }
     }
     visible = vis;
+
+    // Controllers: read only while the tab is open (and closed again when it shuts, so a game never pays for it).
+    if (visible) {
+      if (!padsOpen || secs(lastPadScan, now) > 2) {
+        if (!padsOpen) { padsOpenedAt = now; lastPadPoll = now; }
+        ctrls.scan();
+        padsOpen = true;
+        lastPadScan = now;
+      }
+      double dt = std::min(0.1, secs(lastPadPoll, now));
+      lastPadPoll = now;
+      auto acts = ctrls.poll(secs(t0, now), dt);
+      if (secs(padsOpenedAt, now) < 0.25) acts.clear();   // the press that opened the dashboard isn't for the tab
+      for (auto& a : acts) {
+        if (ui.padAct(a, now)) dirty = true;
+        lastPadAct = now;
+        laserX = laserY = -1;
+      }
+    } else if (padsOpen) {
+      ctrls.closeAll();
+      padsOpen = false;
+      ui.padMode = 0;
+      ui.curDown = false;
+    }
 
     if (secs(lastTick, now) >= 0.5) {
       lastTick = now;
@@ -2402,7 +2947,7 @@ int main(int argc, char** argv) {
       if (std::fabs(ui.scrollTarget - ui.scroll) <= 0.5) ui.scroll = ui.scrollTarget;
       dirty = moving = true;
     }
-    moving = moving || ui.dragging || ui.scrubbing;
+    moving = moving || ui.dragging || ui.scrubbing || (ui.padMode != 0 && secs(lastPadAct, now) < 0.3);
     // Drawn only when something changed: up to 45 pictures a second while the list moves (about 6 ms of one of the
     // Frame's 8 cores each, measured), 10 otherwise, and while the tab is shut at most every 2 s.
     double gap = !visible ? 2.0 : (moving && uploader.ready()) ? 1.0 / 45 : 0.1;
@@ -2413,7 +2958,8 @@ int main(int argc, char** argv) {
       if (!uploader.ready() || uploader.upload(dash, px.data(), TEX_W, TEX_H) != vr::VROverlayError_None)
         O->SetOverlayRaw(dash, px.data(), TEX_W, TEX_H, 4);
       lastUpload = now;
-      dirty = false;
+      dirty = ui.redrawSoon;
+      ui.redrawSoon = false;
     }
     usleep(moving ? 8000 : visible ? 25000 : 50000);
   }

@@ -30,7 +30,7 @@ This hasn't caught a real game yet, and I don't know whether the screenshots cau
 
 ## What a pick changes
 
-For a game in the book, `games.json` says what's needed: only Steam's resolution (`builtin`), a mod copied into the game folder (`mod`), a downloaded fix (`fix`), or the game's own launcher (`launcher`). For any other game, Fratio changes Steam's resolution override for the game and puts the wrapper in its launch options, around whatever was there:
+For a game in the book, `games.json` says what's needed: only Steam's resolution (`builtin`), a mod copied into the game folder (`mod`), or a downloaded fix (`fix`). Hades used its own launcher (`launcher`) until 0.6: a second gamescope, which kept Steam's performance overlay off it; it takes AnyAspectRatio's fix now. For any other game, Fratio changes Steam's resolution override for the game and puts the wrapper in its launch options, around whatever was there:
 
 ```
 FRATIO=2560x720 ~/fratio/fratio-run.sh %command%
@@ -49,6 +49,16 @@ The sizes are 1280x800 for 16:10, 1720x720 for 21:9 and 2560x720 for 32:9.
 ## Fast core
 
 For CPU-bound games listed in `frame/perf/fastcore.list` (only Risk of Rain 2 so far), the wrapper keeps the game's main thread alone on the Frame's fastest core. Risk of Rain 2 went from 37 to 44 fps in one run. `FRATIO_FASTCORE=0` turns it off.
+
+## Controllers in the tab
+
+`app/src/pads.h` reads controllers straight from Linux, only while the tab is open (`IsOverlayVisible`), and closes them again when it shuts. Nothing is grabbed, so Steam keeps getting every controller as usual.
+
+- Gamepads (DualSense, DualShock 4, Xbox and others): their evdev node, Linux's gamepad layout (`BTN_SOUTH` is A or Cross). Steam's own virtual gamepads (`28de:11ff`) are skipped, since they repeat a controller that's read already.
+- PlayStation touchpads: their own evdev node, multitouch slots. One finger moves a cursor by how far it slides, like a laptop's touchpad; two fingers scroll; `BTN_LEFT` (the pad pressed in) clicks.
+- The 2026 Steam Controller (`28de:1302` to `1305`): on the Frame it only gets hid-generic, so there's no input device for its buttons or pads. Fratio reads its hidraw state reports (`0x42`, `0x45`, `0x47`) with the layout from SDL's `SDL_hidapi_steam_triton.c`: the right pad is the cursor, the left pad scrolls.
+
+The d-pad and left stick move a highlight to the nearest button that way. Up and down in the list go game by game and glide the list along. A held direction repeats after 0.4 s, then every 0.11 s. The laser takes the tab back when it moves more than 40 page pixels or its trigger is pulled, since a hand resting with the laser on the tab still sends small moves. `fratio --pads 10` prints the controllers it finds and what they do, and `app/tests/pad_test.sh` checks this on a real kernel with two pretend controllers made with uinput.
 
 ## Cost on the Frame
 

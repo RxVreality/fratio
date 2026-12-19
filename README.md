@@ -26,7 +26,7 @@ Recorded on my Frame, with the games running on the headset itself.
 
 ![Hollow Knight at 32:9 on the Steam Frame, with p1xel8ted's ultrawide mod](docs/hollow-knight-32x9.webp)
 
-**Hades at 32:9, modded.** It can't draw wider than 16:9 by itself either. This one is patched with [Hephaistos](https://github.com/nbusseneau/hephaistos). Fratio can't add that patch for you yet, so Hades can't be picked in Fratio yet.
+**Hades at 32:9, modded.** It can't draw wider than 16:9 by itself either. This recording was made with [Hephaistos](https://github.com/nbusseneau/hephaistos). Fratio now adds AnyAspectRatio's Hades fix for you instead, at 16:10, 21:9 or 32:9, and takes it out again at 16:9. With that fix Hades runs in Steam's own theater screen like every other game, so Steam's performance overlay should show on it too, though I haven't checked that in the headset yet. It starts wide with the fix, but I haven't played it that way yet. If you patched Hades with Hephaistos yourself, Fratio asks you to run Steam's Verify integrity of game files first, so the fix goes onto the original game.
 
 ![Hades at 32:9 on the Steam Frame, patched with Hephaistos](docs/hades-32x9.webp)
 
@@ -66,6 +66,21 @@ While a game runs, Fratio keeps an eye on the size it draws and shapes the scree
 
 Picking 16:9 puts back everything Fratio changed for that game. The switch at the top right does that for all your games at once, and remembers your picks for when you turn it back on.
 
+### With a controller
+
+The Frame's own controllers point at the tab like everywhere else in the dashboard. A gamepad works too: a DualSense, a DualShock 4, an Xbox controller or another gamepad, or the 2026 Steam Controller.
+
+| On the controller | In the tab |
+| --- | --- |
+| D-pad or left stick | Moves the highlight. Up and down go game by game, and the list scrolls along |
+| A / Cross | Presses what's highlighted |
+| B / Circle | Closes Report, Details or the Close question |
+| Bumpers | A page of games up or down |
+| Right stick | Scrolls the list |
+| Touchpad (DualSense, DualShock 4), right pad (Steam Controller) | Moves a cursor. Press the pad in to click. Two fingers, or the Steam Controller's left pad, scroll |
+
+Fratio only reads controllers while its tab is open, and it never takes them away from Steam. Pointing with the Frame's controller again hands the tab back to it.
+
 ### What a pick changes
 
 Only things for that one game:
@@ -95,10 +110,10 @@ If you're offline, the report waits on the Frame and goes later.
 | BioShock Infinite | 32:9 | Draws 2560x720 by itself. The health and ammo end up at the far edges. It used to freeze for 5 seconds, several times a minute, on the Frame, and a small fix that comes with Fratio stops that. |
 | BioShock Infinite | 21:9 | Looked right and ran smoothly |
 | Hollow Knight | 32:9 | With p1xel8ted's ultrawide mod, which Fratio adds at 21:9 or 32:9 and takes out again at 16:9. The controller, theater mode and quitting from the game's menu all fine |
-| Hades | 32:9 | Patched with [Hephaistos](https://github.com/nbusseneau/hephaistos), which Fratio can't add for you yet, so it can't be picked in Fratio yet. Quitting from the game's menu puts the screen back |
+| Hades | 32:9 | Played patched with [Hephaistos](https://github.com/nbusseneau/hephaistos), before Fratio added AnyAspectRatio's Hades fix. With that fix it starts and draws 2560x720, but I haven't played a run on it yet. Quitting from the game's menu put the screen back |
 | Risk of Rain 2 | 32:9 | Draws wide by itself. Smoother with Steam's frame limit off |
 
-I haven't played anything at 16:10 yet, and none of these games use a downloaded AnyAspectRatio fix, so that part hasn't been tried either. Fratio knows about 200 more games, mostly from AnyAspectRatio, and it offers shapes to any flat game you have installed. They're all marked untested until someone tries them.
+I haven't played anything at 16:10 yet. Hades is the first game here on a downloaded AnyAspectRatio fix: Fratio fetched it, checked it against the catalog and the game started wide, but that's as far as I've got with it. Fratio knows about 200 more games, mostly from AnyAspectRatio, and it offers shapes to any flat game you have installed. They're all marked untested until someone tries them.
 
 ## What I use
 
@@ -128,10 +143,10 @@ That puts every game back to normal 16:9, closes Fratio and takes it out of Stea
 GitHub builds the download on an ARM64 machine and runs the offline tests first ([.github/workflows/build.yml](.github/workflows/build.yml)). To make the same thing yourself on ARM64 Linux with the Pango, xcb and Vulkan headers:
 
 ```sh
-sh app/build.sh && sh frame/build-tools.sh && sh tools/make-release.sh 0.5.0
+sh app/build.sh && sh frame/build-tools.sh && sh tools/make-release.sh 0.6.0
 ```
 
-Then copy `build/release/` to your Frame and install it from there with `FRATIO_TARBALL=Fratio-0.5.0-linux-arm64.tar.gz sh install-frame.sh`. SteamOS on my Frame came with a compiler and those headers, so it builds on the headset too.
+Then copy `build/release/` to your Frame and install it from there with `FRATIO_TARBALL=Fratio-0.6.0-linux-arm64.tar.gz sh install-frame.sh`. SteamOS on my Frame came with a compiler and those headers, so it builds on the headset too.
 
 The tests use a pretend Steam library, so nothing real is touched: `sh app/tests/sandbox_test.sh` and `sh app/tests/fix_test.sh`, on Linux. To add a game, see [app/GAMES.md](app/GAMES.md).
 
@@ -139,7 +154,8 @@ The tests use a pretend Steam library, so nothing real is touched: `sh app/tests
 
 - [AnyAspectRatio](https://github.com/TLin-Y/AnyAspectRatio-Decky) by TLin-Y, which did this first on the Steam Deck, and every fix author it credits. Fratio uses its catalog of fixes. If one of them works for you, you can [thank TLin-Y](https://ko-fi.com/lin66961).
 - p1xel8ted's [Hollow Knight Ultra-Wide](https://github.com/p1xel8ted/UltrawideFixes) and [BepInEx](https://github.com/BepInEx/BepInEx), included with their licenses.
-- [Hephaistos](https://github.com/nbusseneau/hephaistos) by nbusseneau, which makes Hades draw ultrawide. It isn't included with Fratio.
+- [Hephaistos](https://github.com/nbusseneau/hephaistos) by nbusseneau, which made Hades draw ultrawide first. Fratio saves the size in Hades' profiles the same way. It isn't included with Fratio.
+- [SDL](https://github.com/libsdl-org/SDL), whose driver for the 2026 Steam Controller documents its report layout.
 - [PCGamingWiki](https://www.pcgamingwiki.com/) for what's known about each game's ultrawide support.
 - Valve's [OpenVR SDK](https://github.com/ValveSoftware/openvr).
 - Written with [Claude](https://claude.com/claude-code).

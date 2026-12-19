@@ -1,8 +1,8 @@
 #!/bin/sh
 # Tests fratio.py against a pretend Steam library in a throwaway folder: no real game, Steam or setting is touched.
 # Builds four pretend games as they were on the Frame on 2026-12-12 (all wide, three with notes from the earlier
-# scripts, Hades with its own launcher), then switches each one to 16:9 and back and checks that every file and
-# Steam value is exactly as it was. Also a fresh game with the person's own launch options, and the master switch.
+# scripts, Hades on its old launcher), then switches each one to 16:9 and back and checks that every file and
+# Steam value is exactly as it was. Hades moves off its old launcher to its fix (checked on its own). Also a fresh game with the person's own launch options, and the master switch.
 #   sh tests/sandbox_test.sh            (run from the app folder)
 APPDIR=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d /tmp/wm-sandbox.XXXXXX)
@@ -43,6 +43,26 @@ printf 'res="Default"\nopts=\n' > "$WM/hollow-knight/state/steam.orig"; mkdir -p
 HD="$S/steamapps/common/Hades"; mkdir -p "$HD/x64" "$HD/Content/Game" "$HD/Content/Mods/Hephaistos" "$WM/hades/originals/x64" "$WM/hades/originals/Content/Game"
 echo patched-dll > "$HD/x64/EngineWin64s.dll"; echo patched-gui > "$HD/Content/Game/GUI.sjson"; echo mod > "$HD/Content/Mods/Hephaistos/hephaistos.lua"
 echo orig-dll > "$WM/hades/originals/x64/EngineWin64s.dll"; echo orig-gui > "$WM/hades/originals/Content/Game/GUI.sjson"; echo old > "$WM/hades/originals/Profile1.sjson"
+mkdir -p "$HD/x64Vk" "$HD/x86"; for d in x64 x64Vk x86; do echo exe > "$HD/$d/Hades.exe"; done
+# Hades' fix (AnyAspectRatio's) as a pretend zip with the real one's layout, and a copy of the game book that points at it.
+Z=$T/zips; mkdir -p "$Z"
+$PY - "$Z" "$APPDIR/games.json" "$T/games.json" <<'PYEOF'
+import hashlib, json, os, sys, zipfile
+z, book, out = sys.argv[1:4]
+p = os.path.join(z, "hades.zip")
+with zipfile.ZipFile(p, "w") as f:
+    for d in ("x64", "x64Vk", "x86"):
+        f.writestr(d + "/winmm.dll", "asi loader"); f.writestr(d + "/Hades_ARFix.asi", "fix")
+        f.writestr(d + "/Hades_ARFix.ini", "[HUD]\r\nWidth = 0\r\nHeight = 0\r\n")
+    f.writestr("README.md", "readme"); f.writestr("LICENSE-Ultimate-ASI-Loader.txt", "MIT")
+h = hashlib.sha256(open(p, "rb").read()).hexdigest()
+os.rename(p, os.path.join(z, h + ".zip"))
+b = json.load(open(book, encoding="utf-8"))
+for g in b["games"]:
+    if g["appid"] == 1145360:
+        g["fix"]["sha256"] = h
+json.dump(b, open(out, "w", encoding="utf-8"))
+PYEOF
 HP="$S/steamapps/compatdata/1145360/pfx/drive_c/users/steamuser/Documents/Saved Games/Hades"; mkdir -p "$HP"
 printf '{\n  WindowHeight = 720\n  Y = 720\n  X = 2560\n  WindowWidth = 2560\n}\n' > "$HP/Profile1.sjson"
 
@@ -66,13 +86,14 @@ cat > "$T/steam.json" <<EOF
 EOF
 cp "$T/steam.json" "$T/steam.found.json"
 
-export HOME=$H FRATIO_WM=$WM FRATIO_STEAM_ROOT=$S FRATIO_APP_DATA=$T/data FRATIO_FAKE_STEAM=$T/steam.json
+export HOME=$H FRATIO_WM=$WM FRATIO_STEAM_ROOT=$S FRATIO_APP_DATA=$T/data FRATIO_FAKE_STEAM=$T/steam.json FRATIO_GAMES=$T/games.json FRATIO_FIX_DIR=$Z
 A="$PY -I $APPDIR/fratio.py"
 # Risk of Rain 2's notes say it had no saved screen size before Wide Mode, Fratio's old name (as on the real Frame), so 16:9 takes its
 # saved size out and the game picks the screen it's given; those two files are checked on their own below.
-tree() { (cd "$T" && find steam sd -type f ! -path "*632360*" ! -path "*Risk of Rain*" -exec sha256sum {} + | sort -k2); }
+tree() { (cd "$T" && find steam sd -type f ! -path "*632360*" ! -path "*Risk of Rain*" ! -path "*/common/Hades/*" -exec sha256sum {} + | sort -k2); }
 # Launch options Fratio rewrote use its new names (FRATIO=, fratio-run.sh); read as the old ones they must be the same.
-samesteam() { $PY -c "import json,sys; n=lambda p: json.loads(open(p).read().replace('FRATIO=', 'WIDE=').replace('fratio-run.sh', 'wide-run.sh')); sys.exit(n('$T/steam.json') != n('$T/steam.found.json'))"; }
+# Hades' game folder and launch options are checked on their own: it moves from its old launcher to its fix.
+samesteam() { $PY -c "import json,sys; n=lambda p: {k: v for k, v in json.loads(open(p).read().replace('FRATIO=', 'WIDE=').replace('fratio-run.sh', 'wide-run.sh')).items() if k != '1145360'}; sys.exit(n('$T/steam.json') != n('$T/steam.found.json'))"; }
 tree > "$T/found.tree"
 field() { $A status | awk -F'\t' -v id="$1" -v n="$2" '$1=="game" && $2==id {print $n}'; }
 steamval() { $PY -c "import json,sys; d=json.load(open('$T/steam.json')); print(d['$1']['$2'])"; }
@@ -81,7 +102,7 @@ echo "--- status as found"
 $A status > "$T/st.txt"; cat "$T/st.txt" | cut -c1-150
 check "4 games, all installed" "[ \$(awk -F'\t' '\$1==\"game\" && \$4==1' $T/st.txt | wc -l) -eq 4 ]"
 check "all four read as 32:9" "[ \$(awk -F'\t' '\$1==\"game\" && \$7==\"32:9\"' $T/st.txt | wc -l) -eq 4 ]"
-check "Hades offers no 21:9" "grep -q \"\$(printf 'size\t1145360\t21:9\tno')\" $T/st.txt"
+check "Hades offers 21:9 and 16:10 (its fix)" "grep -q \"\$(printf 'size\t1145360\t21:9\tuntested')\" $T/st.txt && grep -q \"\$(printf 'size\t1145360\t16:10\tuntested')\" $T/st.txt"
 check "status changed nothing" "tree | cmp -s - $T/found.tree && samesteam"
 
 for id in 8870 367520 1145360 632360; do
@@ -90,6 +111,7 @@ for id in 8870 367520 1145360 632360; do
     $A set $id 21:9 | grep -E '^(msg|error)'
     check "$id: 21:9 in Steam" "[ \"\$(steamval $id res)\" = 1720x720 ] && steamval $id opts | grep -q 'FRATIO=1720x720 .*fratio-run.sh'"
   fi
+  [ $id = 1145360 ] && check "Hades moved off its old launcher: original files, the fix, Steam's own gamescope" "grep -q orig-dll '$HD/x64/EngineWin64s.dll' && [ ! -e '$HD/Content/Mods/Hephaistos' ] && [ -f '$HD/x64/winmm.dll' ] && [ -f '$HD/x64Vk/Hades_ARFix.asi' ] && [ -f '$HD/x86/winmm.dll' ] && [ \"\$(steamval 1145360 opts)\" = 'WINEDLLOVERRIDES=\"winmm=n,b\" FRATIO=1720x720 $WM/fratio-run.sh %command%' ] && grep -q 'WindowWidth = 1720' '$HP/Profile1.sjson' && [ -f '$T/data/state/1145360/wide_files/Content/Mods/Hephaistos/hephaistos.lua' ]"
   $A set $id 16:9 | grep -E '^(msg|error)'
   [ $id = 632360 ] && check "632360: 16:9 no saved screen size, as before Wide Mode" "! grep -q '^resolution' '$R/config.cfg' && ! grep -q 'Resolution Width' '$SD/steamapps/compatdata/632360/pfx/user.reg' && grep -q 'fps_max 90' '$R/config.cfg'"
   check "$id: 16:9 Steam screen Default" "[ \"\$(steamval $id res)\" = Default ]"
@@ -108,9 +130,10 @@ check "BioShock ini back to 1280x720" "grep -q 'ResX=1280' '$B/XEngine.ini' && g
 check "BioShock ini line endings kept" "grep -q \"\$(printf 'ResX=1280\r')\" '$B/XEngine.ini'"
 check "Hollow Knight mod gone" "[ ! -e '$HK/BepInEx' ] && [ ! -e '$HK/winhttp.dll' ] && [ ! -e '$HK/doorstop_config.ini' ] && [ -f '$HK/hollow_knight.exe' ]"
 check "Hollow Knight screen 1280" "grep -q 'Width_h182942802\"=dword:00000500' '$P/user.reg' && grep -q unrelated_h1 '$P/user.reg'"
-check "Hades original files" "grep -q orig-dll '$HD/x64/EngineWin64s.dll' && [ ! -e '$HD/Content/Mods' ] && grep -q 'WindowWidth = 1280' '$HP/Profile1.sjson'"
+check "Hades original files, no fix" "grep -q orig-dll '$HD/x64/EngineWin64s.dll' && [ ! -e '$HD/Content/Mods' ] && [ ! -e '$HD/x64/winmm.dll' ] && [ ! -e '$HD/x86/Hades_ARFix.ini' ] && [ -f '$HD/x64/Hades.exe' ] && grep -q 'WindowWidth = 1280' '$HP/Profile1.sjson' && grep -q 'WindowHeight = 720' '$HP/Profile1.sjson'"
 $A set 8870 32:9 >/dev/null; $A set 367520 32:9 >/dev/null; $A set 1145360 32:9 >/dev/null
 check "and back: files exactly as found" "tree | cmp -s - $T/found.tree"
+check "and back: Hades at 32:9 with its fix" "[ -f '$HD/x64/winmm.dll' ] && grep -q orig-dll '$HD/x64/EngineWin64s.dll' && [ \"\$(steamval 1145360 res)\" = 2560x720 ] && grep -q 'X = 2560' '$HP/Profile1.sjson'"
 check "and back: plugin settings changed by hand kept" "grep -q 'changed by hand' '$HK/BepInEx/config/p1xel8ted.hollowknight.ultrawide.cfg'"
 
 echo "--- master switch"
@@ -188,7 +211,7 @@ $A default 16:10 | grep -E '^(msg|error)'
 check "Balatro and Shuggy at 16:10" "[ \"\$(steamval 2379780 res)\" = 1280x800 ] && [ \"\$(steamval 211440 res)\" = 1280x800 ] && steamval 211440 opts | grep -q 'FRATIO=1280x800'"
 check "BioShock (back to normal above) follows it: 16:10" "[ \"\$(steamval 8870 res)\" = 1280x800 ]"
 check "Hollow Knight, set by hand before, keeps 32:9" "[ \"\$(steamval 367520 res)\" = 2560x720 ]"
-check "Hades (its own launcher, no 16:10) keeps 32:9" "[ \"\$(steamval 1145360 res)\" = 2560x720 ]"
+check "Hades, set by hand above, keeps 32:9" "[ \"\$(steamval 1145360 res)\" = 2560x720 ]"
 check "status says the every-game shape" "$A status | grep -q \"\$(printf 'default\t16:10\t')\""
 $A default 32:9 | grep -E '^(msg|error)'
 check "32:9: Balatro (PCGamingWiki: ultrawide) 2560x720" "[ \"\$(steamval 2379780 res)\" = 2560x720 ]"

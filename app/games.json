@@ -89,18 +89,87 @@
     {
       "appid": 1145360,
       "name": "Hades",
-      "method": "launcher",
+      "method": "fix",
       "sizes": {
-        "32:9": "works"
+        "16:10": "untested",
+        "21:9": "untested",
+        "32:9": "untested"
       },
-      "tested": {
-        "32:9": "2026-12-11, Steam Frame: wide, in-game quit (own wide launcher, not the v2 route)"
+      "note": "Adds a small fix so the game draws the shape you pick: more to the sides, menus and HUD kept in the middle.",
+      "fix": {
+        "name": "Hades - Custom Aspect Ratio",
+        "author": "TLin-Y",
+        "licence": "MIT",
+        "page": "https://github.com/TLin-Y/SteamAnyAspectRatioMods/tree/8a543f2ee145463ff163b056edd3eef1e046ae3e/Hades",
+        "download": "https://raw.githubusercontent.com/TLin-Y/SteamAnyAspectRatioMods/8a543f2ee145463ff163b056edd3eef1e046ae3e/Hades/Hades-v1.2.0.zip",
+        "sha256": "8d970926e8670045e0d16c554252a118bc19a97d5fde8bcac49d04c85e5cd9b9",
+        "destination": "",
+        "files": [
+          "x64/winmm.dll",
+          "x64/Hades_ARFix.asi",
+          "x64/Hades_ARFix.ini",
+          "x64Vk/winmm.dll",
+          "x64Vk/Hades_ARFix.asi",
+          "x64Vk/Hades_ARFix.ini",
+          "x86/winmm.dll",
+          "x86/Hades_ARFix.asi",
+          "x86/Hades_ARFix.ini"
+        ],
+        "executable": "x64/Hades.exe",
+        "executable_alternatives": [
+          "x64Vk/Hades.exe",
+          "x86/Hades.exe"
+        ],
+        "ini_file": "x64Vk/Hades_ARFix.ini",
+        "ini_resolution": [],
+        "wine_dll_overrides": [
+          "winmm=n,b"
+        ],
+        "catalog_id": "hades"
       },
-      "note": "Uses its own wide launcher for now. Only 32:9 is ready.",
-      "needs": "{wm}/hades/originals",
-      "needs_message": "Hades needs a one-time patch (Hephaistos) that Wide Mode can't do by itself yet.",
-      "launch_options": "WIDE_NAME=Hades {wm}/wide-launch.sh {w} {h} %command%",
-      "swap": {
+      "screen_settings": [
+        {
+          "kind": "kv",
+          "file": "{pfx}/drive_c/users/steamuser/Documents/Saved Games/Hades/Profile1.sjson",
+          "keys": {
+            "X": "{w}",
+            "WindowWidth": "{w}",
+            "Y": "{h}",
+            "WindowHeight": "{h}"
+          }
+        },
+        {
+          "kind": "kv",
+          "file": "{pfx}/drive_c/users/steamuser/Documents/Saved Games/Hades/Profile2.sjson",
+          "keys": {
+            "X": "{w}",
+            "WindowWidth": "{w}",
+            "Y": "{h}",
+            "WindowHeight": "{h}"
+          }
+        },
+        {
+          "kind": "kv",
+          "file": "{pfx}/drive_c/users/steamuser/Documents/Saved Games/Hades/Profile3.sjson",
+          "keys": {
+            "X": "{w}",
+            "WindowWidth": "{w}",
+            "Y": "{h}",
+            "WindowHeight": "{h}"
+          }
+        },
+        {
+          "kind": "kv",
+          "file": "{pfx}/drive_c/users/steamuser/Documents/Saved Games/Hades/Profile4.sjson",
+          "keys": {
+            "X": "{w}",
+            "WindowWidth": "{w}",
+            "Y": "{h}",
+            "WindowHeight": "{h}"
+          }
+        }
+      ],
+      "old_launcher": {
         "originals": "{wm}/hades/originals",
         "skip": [
           "Profile1.sjson"
@@ -109,17 +178,7 @@
           "Content/Mods/Hephaistos"
         ]
       },
-      "screen_settings": [
-        {
-          "kind": "kv",
-          "file": "{pfx}/drive_c/users/steamuser/Documents/Saved Games/Hades/Profile1.sjson",
-          "keys": {
-            "WindowWidth": "{w}",
-            "X": "{w}"
-          }
-        }
-      ],
-      "credits": "Wide patch made with Hephaistos by nbusseneau (MIT)."
+      "credits": "Aspect-ratio fix by TLin-Y (MIT), from AnyAspectRatio by TLin-Y; it loads with Ultimate ASI Loader by ThirteenAG (MIT). The size it draws is saved in the game's profiles the way Hephaistos by nbusseneau (MIT) does it."
     },
     {
       "appid": 632360,

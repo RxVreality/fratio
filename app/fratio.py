@@ -818,8 +818,8 @@ def fix_off(game):
 
 
 # ----------------------------------------------------------------------------------- launcher games (Hades)
-def swap_files(game):
-    sw = game.e["swap"]
+def swap_files(game, sw=None):
+    sw = sw or game.e["swap"]
     o = expand(sw["originals"], game.ctx())
     skip = set(sw.get("skip", []))
     files = []
@@ -831,16 +831,17 @@ def swap_files(game):
     return o, files
 
 
-def swap_off(game):
+def swap_off(game, sw=None):
     """Keep the wide game files, then put the original ones back."""
-    o, files = swap_files(game)
+    sw = sw or game.e["swap"]
+    o, files = swap_files(game, sw)
     g = game.inst["game"]
     keep = os.path.join(game.st, "wide_files")
     for rel in files:
         if os.path.isfile(os.path.join(g, rel)):
             os.makedirs(os.path.dirname(os.path.join(keep, rel)), exist_ok=True)
             shutil.copy2(os.path.join(g, rel), os.path.join(keep, rel))
-    for p in game.e["swap"].get("mod_paths", []):
+    for p in sw.get("mod_paths", []):
         src = os.path.join(g, p)
         if os.path.exists(src):
             dst = os.path.join(keep, p)
@@ -866,6 +867,27 @@ def swap_on(game):
     log("%s: wide game files back in place" % game.name)
 
 
+def leave_old_launcher(game, opts):
+    """Hades used to be made wide by its own launcher (wide-launch.sh: the game in a second gamescope, its files
+    patched with Hephaistos). A game there is out of reach of Steam's own gamescope, so Steam's performance overlay
+    never showed on it. It now takes a fix in Steam's own gamescope like other games, so the first change puts its
+    original files back (the patched ones are kept in the notes) and drops the old launcher from its launch options."""
+    old = game.e.get("old_launcher")
+    if not old or not game.inst:
+        return
+    g = game.inst["game"]
+    patched = [p for p in old.get("mod_paths", []) if os.path.exists(os.path.join(g, p))]
+    if not patched:
+        return
+    o = expand(old["originals"], game.ctx())
+    if not os.path.isdir(o):
+        raise RuntimeError("%s still has an older wide patch (%s), and this Frame doesn't have its original files. In "
+                           "Steam: %s, Properties, Installed Files, Verify integrity of game files. Then pick again."
+                           % (game.name, patched[0], game.name))
+    swap_off(game, old)
+    log("%s: moved off its old launcher (%s): original files back, ready for the fix" % (game.name, ", ".join(patched)))
+
+
 # ------------------------------------------------------------------------------------------- set one game
 def set_shape(game, shape, steam, now=None):
     if not game.inst:
@@ -884,6 +906,7 @@ def set_shape(game, shape, steam, now=None):
         raise RuntimeError(why)
     adopt_old_notes(game)
     os.makedirs(game.st, exist_ok=True)
+    leave_old_launcher(game, now["opts"])
     orig_file = os.path.join(game.st, "orig.json")
     sett_file = os.path.join(game.st, "settings_orig.json")
     orig = load_json(orig_file, None)
@@ -1172,7 +1195,7 @@ def apply_default(games, steam, s, quiet=False):
 # can't go yet (the Frame offline, the board busy) waits in data/outbox/ and goes at the next try (status tries every
 # 15 minutes at most). community.json's "games" is everyone's reports added up, shown on each game's card; "url" is
 # where Fratio fetches a newer one (once a day, and soon after this Frame sends a report).
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 REPORT_DIR = os.path.join(DATA, "reports")
 OUTBOX = os.path.join(DATA, "outbox")   # reports not sent yet
 ANSWERS = {
