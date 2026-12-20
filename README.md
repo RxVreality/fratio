@@ -99,7 +99,7 @@ Every game has a **Report** button. Pick how the picture looked and how it ran, 
 
 ![The Report panel](docs/report.png)
 
-A report holds your answers and what Fratio saw: the game, the shape, the size it drew, its engine, the Proton and Fratio versions, and how long you played. Nothing personal and no typing. All of it is public as CSV and JSONL for anyone to use, and this repository keeps a daily copy. [board/README.md](board/README.md) has the details, including how the board holds back reports that look made up.
+A report holds your answers and what Fratio saw: the game, the shape, the size it drew, its engine, the Proton and Fratio versions, and how long you played. Nothing personal and no typing. All of it is public as CSV and JSONL for anyone to use, with download links on the board's page. [docs/community-board.md](docs/community-board.md) has the details, including what happens to reports that look made up.
 
 If you're offline, the report waits on the Frame and goes later.
 
