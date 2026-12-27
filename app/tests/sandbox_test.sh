@@ -98,6 +98,7 @@ tree > "$T/found.tree"
 field() { $A status | awk -F'\t' -v id="$1" -v n="$2" '$1=="game" && $2==id {print $n}'; }
 steamval() { $PY -c "import json,sys; d=json.load(open('$T/steam.json')); print(d['$1']['$2'])"; }
 
+check "the sizes every game starts at: 720 high, 21:9 1720 wide, 32:9 2560 wide" "$PY -c \"import json; s=json.load(open('$APPDIR/games.json'))['shapes']; exit((s['21:9'], s['32:9']) != ('1720x720', '2560x720'))\""
 echo "--- status as found"
 $A status > "$T/st.txt"; cat "$T/st.txt" | cut -c1-150
 check "4 games, all installed" "[ \$(awk -F'\t' '\$1==\"game\" && \$4==1' $T/st.txt | wc -l) -eq 4 ]"
@@ -169,6 +170,73 @@ $A set 8870 16:10 | grep -E '^(msg|error)'
 check "BioShock ini at 1280x800" "grep -q 'ResX=1280' '$B/XEngine.ini' && grep -q 'ResY=800' '$B/XEngine.ini' && grep -q 'ResolutionY=800' '$B/XUserOptions.ini'"
 check "Steam: 1280x800, Fratio's launch options" "[ \"\$(steamval 8870 res)\" = 1280x800 ] && steamval 8870 opts | grep -q 'FRATIO=1280x800'"
 $A set 8870 16:9 >/dev/null
+
+echo "--- a game that saves its size by itself (BioShock: Legacy Edition): one .ini section only, and again at every start"
+man "$S" 409710 "BioShock Remastered"; man "$SD" 1588550 Cairn
+L="$S/steamapps/compatdata/409710/pfx/drive_c/users/steamuser/AppData/Roaming/BioshockHD/Bioshock"; mkdir -p "$L"
+lini() { for c in WinDrv.WindowsClient XeDrv.XenonClient; do printf '[%s]\r\nWindowedViewportX=%s\r\nWindowedViewportY=%s\r\nFullscreenViewportX=%s\r\nFullscreenViewportY=%s\r\nMenuViewportX=640\r\n\r\n' $c "$1" "$2" "$1" "$2"; [ $c = WinDrv.WindowsClient ] && set -- 1280 720; done; }
+lini 1920 1080 > "$L/Bioshock.ini"; cp "$L/Bioshock.ini" "$T/lini.found"
+$PY - "$T/steam.json" <<'EOF'
+import json, sys; d = json.load(open(sys.argv[1]))
+d["409710"] = {"res": "Default", "opts": ""}; d["1588550"] = {"res": "Default", "opts": ""}
+json.dump(d, open(sys.argv[1], "w"))
+EOF
+$A set 409710 32:9 | grep -E '^(msg|error)'
+lini 2560 720 > "$T/lini.wide"
+check "32:9 in the PC section, the console one and the line endings untouched" "cmp -s '$L/Bioshock.ini' $T/lini.wide"
+lini 1280 720 > "$L/Bioshock.ini"   # the game saved another size as it closed
+mkdir -p "$WM/app"; cp "$APPDIR/fratio.py" "$WM/app/"; cp "$T/games.json" "$WM/app/games.json"
+RUNSH=$APPDIR/../frame/fratio-run.sh; [ -f "$RUNSH" ] || RUNSH=$APPDIR/../fratio-run.sh   # installed, it is next to the app folder
+start() { cp "$RUNSH" "$WM/"; printf '#!/bin/sh\nexit 0\n' > "$WM/fratio-watch.sh"; FRATIO_LOG_DIR=$T SteamAppId=$1 FRATIO=$2 sh "$WM/fratio-run.sh" sh -c 'echo STARTED'; }
+check "the wrapper starts the game" "[ \"\$(start 409710 2560x720)\" = STARTED ]"
+check "and it's 32:9 again at the next start" "cmp -s '$L/Bioshock.ini' $T/lini.wide && grep -q 'saved size: was' $T/fratio-run-409710.log"
+check "a start leaves the note that the game fills the shape" "[ -f $T/data/fills_wide/409710 ]"
+check "a third start changes nothing" "[ \"\$(start 409710 2560x720)\" = STARTED ] && cmp -s '$L/Bioshock.ini' $T/lini.wide && grep -q 'saved size: already' $T/fratio-run-409710.log"
+cp "$B/XEngine.ini" "$T/xe"; start 8870 2560x720 >/dev/null
+check "a game not marked at_start is left alone at its start" "cmp -s '$B/XEngine.ini' $T/xe && [ ! -e $T/data/fills_wide/8870 ]"
+rm -f "$WM/app/fratio.py"; echo 'raise SystemExit(3)' > "$WM/app/fratio.py"
+check "a broken helper never stops the game" "[ \"\$(start 409710 2560x720)\" = STARTED ]"
+rm -rf "$WM/app"
+$A set 409710 16:9 | grep -E '^(msg|error)'
+check "16:9 puts the .ini back exactly" "cmp -s '$L/Bioshock.ini' $T/lini.found"
+C="$SD/steamapps/compatdata/1588550/pfx/drive_c/users/steamuser/Saved Games/TheGameBakers/Cairn_RETAIL/PERSISTENT/PLAYER"; mkdir -p "$C"
+# Cairn keeps a size per graphics card (the PC's comes along through Steam Cloud); only the Frame's may change.
+gpu() { printf '  %s:\r\n    windowed: false\r\n    resolutionWidth: %s\r\n    resolutionHeight: %s\r\n    frameRate:\r\n      limit: 60\r\n    IsValid: true\r\n' "$1" "$2" "$3"; }
+cairn() { printf 'version: 3\r\nvideoSettingsPerGpu:\r\n'; gpu "NVIDIA GeForce RTX 4070 SUPER" 5120 1440; gpu "Turnip Adreno (TM) 750" "$1" "$2"; gpu "Another GPU" 3840 2160; printf 'videoSettings:\r\n  windowed: false\r\n  resolutionWidth: 0\r\n  resolutionHeight: 0\r\n  IsValid: false\r\n'; }
+cairn 1280 720 > "$C/CONFIGURATION.TXT"
+$A set 1588550 21:9 | grep -E '^(msg|error)'
+cairn 1720 720 > "$T/cairn.wide"
+check "Cairn (on the SD card) at 21:9: only the Frame's own block, line endings kept" "[ \"\$(steamval 1588550 res)\" = 1720x720 ] && cmp -s \"\$C/CONFIGURATION.TXT\" $T/cairn.wide"
+cairn 1280 720 > "$C/CONFIGURATION.TXT"; $A launch 1588550 1720x720   # the cloud brought the old size back
+check "and again at its next start, marked as filling the shape" "cmp -s \"\$C/CONFIGURATION.TXT\" $T/cairn.wide && [ -f $T/data/fills_wide/1588550 ]"
+$A set 1588550 32:9 >/dev/null; cairn 2560 720 > "$T/cairn.wide"
+check "32:9 too" "cmp -s \"\$C/CONFIGURATION.TXT\" $T/cairn.wide"
+$A set 1588550 16:9 >/dev/null; cairn 1280 720 > "$T/cairn.normal"
+check "16:9: the file exactly as it was" "cmp -s \"\$C/CONFIGURATION.TXT\" $T/cairn.normal"
+{ printf 'videoSettingsPerGpu:\r\n'; gpu "NVIDIA GeForce RTX 4070 SUPER" 5120 1440; printf 'videoSettings:\r\n  resolutionWidth: 0\r\n'; } > "$C/CONFIGURATION.TXT"; cp "$C/CONFIGURATION.TXT" "$T/cairn.pc"
+$A launch 1588550 1720x720
+check "no block for the Frame yet: nothing written" "cmp -s \"\$C/CONFIGURATION.TXT\" $T/cairn.pc"
+rm -rf "$S/steamapps/appmanifest_409710.acf" "$SD/steamapps/appmanifest_1588550.acf"
+
+echo "--- Severed Steel: Unreal, but it goes to the r.setres in its own Settings.ini whatever its command line says"
+man "$S" 1227690 "Severed Steel"
+$PY - "$T/steam.json" <<'EOF'
+import json, sys; d = json.load(open(sys.argv[1])); d["1227690"] = {"res": "Default", "opts": ""}
+json.dump(d, open(sys.argv[1], "w"))
+EOF
+V="$S/steamapps/compatdata/1227690/pfx/drive_c/users/steamuser/AppData/Local/ThankYouVeryCool/Saved/Config/WindowsNoEditor"
+$A set 1227690 21:9 | grep -E '^(msg|error)'
+$A launch 1227690 1720x720 > "$T/sev.out"
+check "never started: nothing to write yet, nothing made up" "grep -q 'not saved yet' $T/sev.out && [ ! -e '$V' ]"
+mkdir -p "$V"; sev() { printf '[Settings]\r\nr.setres=%s\r\nr.VSync=0\r\n' "$1"; }
+sev 1280x720f > "$V/Settings.ini"; $A launch 1227690 1720x720; sev 1720x720f > "$T/sev.wide"
+check "the next start is 1720x720, the f and everything else kept" "cmp -s '$V/Settings.ini' $T/sev.wide"
+$A set 1227690 32:9 >/dev/null; sev 2560x720f > "$T/sev.wide"
+check "32:9: 2560x720" "cmp -s '$V/Settings.ini' $T/sev.wide"
+$A set 1227690 16:9 >/dev/null; sev 1280x720f > "$T/sev.normal"
+echo "after 16:9: $(tr -d '\r' < "$V/Settings.ini" | tr '\n' ' ')"
+check "16:9: 1280x720 again" "cmp -s '$V/Settings.ini' $T/sev.normal"
+rm -rf "$S/steamapps/appmanifest_1227690.acf" "$S/steamapps/compatdata/1227690"
 
 echo "--- plain games: any other game installed here (Steam's screen size and Fratio's launch wrapper)"
 man "$S" 2379780 Balatro; man "$S" 211440 "Adventures of Shuggy"
@@ -252,6 +320,12 @@ if [ -n "$FBPID" ]; then
 fi
 check "after the report the tab stops asking, and shows yours" "! $A status | grep -q '^ask' && $A status | grep -q \"\$(printf 'mine\t2379780\t32:9\tLooks right, smooth')\""
 check "the card shows the board's sums right after (fetched again after a report)" "$A status | grep -q \"\$(printf 'community\t2379780\t32:9\t1 report: looks right, mostly smooth')\""
+$A report 2379780 32:9 right smooth skip skip first ingame,wrongsize "It's  \$HOME, \"quoted\"" | grep -E '^(msg|error)'
+if [ -n "$FBPID" ]; then
+  check "what went wrong, the first time and a note go too" "$PY -c \"import json, sys; r = [json.loads(l) for l in open(sys.argv[1])][-1]; sys.exit(not (r['issues'] == 'wrongsize ingame' and r['opened'] == 'first' and r['note'] == 'It\\x27s \\x24HOME, \\x22quoted\\x22'))\" $T/board/got.jsonl"
+  check "  the sums count them, never the note" "$PY -c \"import json, urllib.request as u; b = u.urlopen('$FB/community.json').read().decode(); c = json.loads(b)['games']['2379780']['32:9']; exit(c['issues'] != {'wrongsize': 1, 'ingame': 1} or c['opened'] != {'first': 1} or 'quoted' in b)\""
+fi
+$A report 2379780 32:9 right smooth skip skip skip sideways | grep -q "Unknown answer" && ok "an unknown problem is refused" || bad "an unknown problem is refused"
 $A report 2379780 32:9 sideways smooth fine yes | grep -q "Unknown answer" && ok "an unknown answer is refused" || bad "an unknown answer is refused"
 
 echo "--- offline: the report waits on the Frame and goes later"

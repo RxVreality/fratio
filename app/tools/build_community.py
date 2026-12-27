@@ -22,11 +22,11 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(HERE, "community.json")
 COPY = os.path.join(os.path.dirname(HERE), "board", "data", "reports.jsonl")
 SHAPES = ("16:9", "16:10", "21:9", "32:9")
-QUESTIONS = ("picture", "ran", "hud", "controls")
+QUESTIONS = ("picture", "ran", "hud", "controls", "opened")
 
 
 def add_up(reports):
-    """{appid: {shape: {reports, picture: {answer: count}, ran, hud, controls}}} and {appid: the most-sent name}."""
+    """{appid: {shape: {reports, picture: {answer: count}, ran, hud, controls, opened, issues}}} and {appid: the most-sent name}."""
     newest = {}
     for r in reports:
         if r and not r.get("counted", 1):
@@ -40,11 +40,13 @@ def add_up(reports):
     games = {}
     for (_, appid, shape), (_, r) in sorted(newest.items()):
         c = games.setdefault(appid, {}).setdefault(shape, {"reports": 0, "picture": {}, "ran": {}, "hud": {},
-                                                           "controls": {}})
+                                                           "controls": {}, "opened": {}, "issues": {}})
         c["reports"] += 1
         for k in QUESTIONS:
             if r.get(k) and r[k] != "skip":
                 c[k][r[k]] = c[k].get(r[k], 0) + 1
+        for i in (r.get("issues") or "").split():   # any number of them in one report
+            c["issues"][i] = c["issues"].get(i, 0) + 1
     sent = {}
     for r in reports:
         if r and r.get("game") and str(r.get("appid", "")) in games:

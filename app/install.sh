@@ -40,13 +40,18 @@ if [ -f data/tile-appid ] || [ -f wide-mode-app ]; then
   rm -rf art
 fi
 
+if [ "${FRATIO_UPDATE:-0}" = 1 ]; then   # Fratio's own Update button: the running Fratio starts the new one itself
+  echo "Fratio is updated and starts again by itself."
+  exit 0
+fi
+
 # Start the new Fratio now (a running old one is closed first; it puts every screen back as it goes)
 if pgrep -x fratio >/dev/null 2>&1; then
   pkill -x fratio
   for i in $(seq 1 30); do pgrep -x fratio >/dev/null 2>&1 || break; sleep 0.2; done
 fi
 # As its own user service, so it keeps running after this script (or an SSH session) ends. From the next SteamVR
-# start on, SteamVR starts it by itself.
+# start on, SteamVR starts it by itself (unless that was turned off in Fratio's tab, which installing again keeps).
 env -u LD_PRELOAD -u LD_LIBRARY_PATH systemd-run --user --collect --quiet --unit="fratio-$$" "$HERE/fratio" \
   2>/dev/null || sh open-fratio.sh --start
 sleep 2

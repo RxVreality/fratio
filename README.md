@@ -43,9 +43,13 @@ You do this in the headset.
    curl -fsSL https://github.com/RxVreality/fratio/releases/latest/download/install-frame.sh | sh
    ```
 
-It goes into a `fratio` folder in your home folder and doesn't ask for a password. Installing doesn't change any of your games. When it's finished, Fratio has its own tab in the dashboard and starts with the headset from then on.
+It goes into a `fratio` folder in your home folder and doesn't ask for a password. Installing doesn't change any of your games. When it's finished, Fratio has its own tab in the dashboard and starts with SteamVR from then on. If you'd rather open it yourself, turn off **Start with SteamVR** at the top of the tab.
 
-To update, run the same line again. Your picks are kept.
+### Updating
+
+When there's a newer version, Fratio's tab says so at the top. Tap it to see what's new, then **Update now**. Close your game first. Fratio downloads the new version from this page, checks it, and opens again when it's in. Your picks are kept.
+
+Versions before 0.7.0 can't do that yet, so run the install line above once more to get there.
 
 ## Using it
 
@@ -74,7 +78,7 @@ The Frame's own controllers point at the tab like everywhere else in the dashboa
 | --- | --- |
 | D-pad or left stick | Moves the highlight. Up and down go game by game, and the list scrolls along |
 | A / Cross | Presses what's highlighted |
-| B / Circle | Closes Report, Details or the Close question |
+| B / Circle | Closes Report, Details, Update or the Close question |
 | Bumpers | A page of games up or down |
 | Right stick | Scrolls the list |
 | Touchpad (DualSense, DualShock 4), right pad (Steam Controller) | Moves a cursor. Press the pad in to click. Two fingers, or the Steam Controller's left pad, scroll |
@@ -93,13 +97,19 @@ Fratio keeps a record of everything it replaces, and that's what 16:9 puts back.
 
 Some games remember their own resolution and use that instead. Among Us does this: pick the wider size once in the game's own settings, and Fratio follows it.
 
+### Starting with SteamVR or not
+
+**Start with SteamVR** at the top of the tab is the same switch as the one in SteamVR's own settings, so it doesn't matter which one you use. With it off, open Fratio from the **+** menu when you want it.
+
+A game you've picked a shape for still gets it while Fratio isn't running, but in a simpler way: nothing checks what the game really draws, so one that ignores the size looks stretched. Opening Fratio fixes that, also in the middle of a game.
+
 ## Telling others how a game looks
 
-Every game has a **Report** button. Pick how the picture looked and how it ran, then tap **Send**. There are two more questions if you feel like it. The report goes to the [community board](https://fratio-board.fratio.workers.dev/) with no account and no browser, and the totals show up on that game in Fratio, for example "9 of 10 say it looks right, mostly smooth".
+Every game has a **Report** button. Pick how the picture looked and the performance in fps, then tap **Send**. If something went wrong, there are buttons for that too, like the game opening at the wrong size, and a few more optional questions. The report goes to the [community board](https://fratio-board.fratio.workers.dev/) with no account and no browser, and the totals show up on that game in Fratio, for example "9 of 10 say it looks right, mostly smooth".
 
 ![The Report panel](docs/report.png)
 
-A report holds your answers and what Fratio saw: the game, the shape, the size it drew, its engine, the Proton and Fratio versions, and how long you played. Nothing personal and no typing. All of it is public as CSV and JSONL for anyone to use, with download links on the board's page. [docs/community-board.md](docs/community-board.md) has the details, including what happens to reports that look made up.
+A report holds your answers and what Fratio saw: the game, the shape, the size it drew, its engine, the Proton and Fratio versions, and how long you played. Nothing personal, and no typing unless you want to add a note, which only I can read. Everything else is public as CSV and JSONL for anyone to use, with download links on the board's page. [docs/community-board.md](docs/community-board.md) has the details, including what happens to reports that look made up.
 
 If you're offline, the report waits on the Frame and goes later.
 
@@ -125,7 +135,7 @@ I haven't played anything at 16:10 yet. Hades is the first game here on a downlo
 - **The screen didn't change.** Look at Now playing. If the game is drawing 1280x720, it ignored the size. Try picking the size in the game's own settings.
 - **Black bars at the sides of a wider screen.** The game drew 16:9 inside the wider picture. Fratio should notice and go back to 16:9 for the rest of that session, and after it happens twice it keeps that game at 16:9. I haven't had a game do this yet, so please tell me if it doesn't work.
 - **A game won't start.** Pick 16:9 for it to put everything back, then please [open an issue](https://github.com/RxVreality/fratio/issues/new/choose) with the game's name.
-- **The tab looks stuck.** Tap **Restart** at the top of the tab. **Close** shuts Fratio down until SteamVR starts again or you open it from the **+** menu.
+- **The tab looks stuck.** Tap **Restart** at the top of the tab. **Close** shuts Fratio down until you open it from the **+** menu, or until SteamVR starts again if **Start with SteamVR** is on.
 - **Something else.** Fratio's log is `~/fratio/app/data/fratio.log`. In Konsole, `~/fratio/app/fratio --selftest` runs Fratio's own checks.
 
 ## Removing it
@@ -143,12 +153,12 @@ That puts every game back to normal 16:9, closes Fratio and takes it out of Stea
 GitHub builds the download on an ARM64 machine and runs the offline tests first ([.github/workflows/build.yml](.github/workflows/build.yml)). To make the same thing yourself on ARM64 Linux with the Pango, xcb and Vulkan headers:
 
 ```sh
-sh app/build.sh && sh frame/build-tools.sh && sh tools/make-release.sh 0.6.0
+sh app/build.sh && sh frame/build-tools.sh && sh tools/make-release.sh 0.7.0
 ```
 
-Then copy `build/release/` to your Frame and install it from there with `FRATIO_TARBALL=Fratio-0.6.0-linux-arm64.tar.gz sh install-frame.sh`. SteamOS on my Frame came with a compiler and those headers, so it builds on the headset too.
+Then copy `build/release/` to your Frame and install it from there with `FRATIO_TARBALL=Fratio-0.7.0-linux-arm64.tar.gz sh install-frame.sh`. SteamOS on my Frame came with a compiler and those headers, so it builds on the headset too.
 
-The tests use a pretend Steam library, so nothing real is touched: `sh app/tests/sandbox_test.sh` and `sh app/tests/fix_test.sh`, on Linux. To add a game, see [app/GAMES.md](app/GAMES.md).
+The tests use a pretend Steam library, so nothing real is touched: `sh app/tests/sandbox_test.sh` and `sh app/tests/fix_test.sh`, on Linux. `sh app/tests/update_test.sh` runs the real program against a pretend SteamVR and lets it update itself (pack a release first; the script says how). To add a game, see [app/GAMES.md](app/GAMES.md).
 
 ## Credits
 

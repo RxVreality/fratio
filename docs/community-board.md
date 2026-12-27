@@ -1,6 +1,6 @@
 # The community board
 
-Fratio's Report button sends a report to the [community board](https://fratio-board.fratio.workers.dev/) straight from the tab on the Frame. No account, no browser. The board's page shows each reported game and what people said about it at each shape (16:9, 16:10, 21:9 or 32:9). The game cards in Fratio show the same totals.
+Fratio's Report button sends a report to the [community board](https://fratio-board.fratio.workers.dev/) straight from the tab on the Frame. No account, no browser. The board's page has one row for each reported game, with a short answer for each shape (16:9, 16:10, 21:9 or 32:9): works, works with a catch, or what's wrong. Press a game to see everything people answered. The game cards in Fratio show the same totals.
 
 ## The open data
 
@@ -19,7 +19,7 @@ It saves a copy of every report in `board/data/reports.jsonl` and writes the tot
 
 ## What a report holds
 
-The game and its Steam appid, the shape it was played at, four answers (the picture, how it ran, menus and HUD, controller and quitting) and what Fratio saw: the size the game drew, its engine, the Proton and Fratio versions, how long the last session was, and how Fratio widened it. There's no free text, so nobody can post text or links. Game names on the page come from Steam, not from the report.
+The game and its Steam appid, the shape it was played at, the answers picked (the picture, performance, what went wrong, whether it was the first time it was opened on that Frame, menus and HUD, controller and quitting) and what Fratio saw: the size the game drew, its engine, the Proton and Fratio versions, how long the last session was, and how Fratio widened it. Someone can add a short note in their own words. Only Fratio's maker can read it: notes are never on the page or in the data, so nobody can post text or links there. Game names on the page come from Steam, not from the report.
 
 ## What the board keeps
 

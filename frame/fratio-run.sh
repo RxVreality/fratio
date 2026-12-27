@@ -19,7 +19,7 @@ APP="${SteamAppId:-0}"
 SIZE="${FRATIO:-${WIDE:-2560x720}}"
 W=${SIZE%x*}; H=${SIZE#*x}
 STYLE="${FRATIO_STYLE:-${WIDE_STYLE:-stretch}}"
-LOG="/tmp/fratio-run-$APP.log"
+LOG="${FRATIO_LOG_DIR:-/tmp}/fratio-run-$APP.log"   # FRATIO_LOG_DIR: only the tests set it
 echo "$(date '+%F %T') start app $APP size ${W}x${H} style $STYLE" > "$LOG"
 echo "command: $*" >> "$LOG"
 
@@ -81,6 +81,13 @@ if [ "$EA" != 0 ] && [ -n "$ENGINE" ]; then
   echo "engine: $ENGINE, size ${W}x${H} added to its command line" >> "$LOG"
 else
   echo "engine: ${ENGINE:-not one Fratio knows}${ENGINE:+ (size on its command line off)}" >> "$LOG"
+fi
+
+# A game in the game book may need its saved screen size written again at every start (see at_start in app/fratio.py).
+# Given 10 seconds at most, and the game starts whatever happens here.
+if [ "$STYLE" != off ] && [ -f "$DIR/app/fratio.py" ] && grep -q "\"appid\": $APP," "$DIR/app/games.json" 2>/dev/null; then
+  env -u LD_PRELOAD -u LD_LIBRARY_PATH timeout 10 python3 -I "$DIR/app/fratio.py" launch "$APP" "${W}x${H}" >> "$LOG" 2>&1 ||
+    echo "saved size: couldn't be checked" >> "$LOG"
 fi
 
 # Fast core (perf/fastcore.sh): for CPU-bound games listed in perf/fastcore.list (one appid a line), keep the game's

@@ -20,12 +20,14 @@
 //
 //   fratio                 run (SteamVR starts it)
 //   fratio --open          open Fratio's tab in the dashboard (starts Fratio if it isn't running)
-//   fratio --install       register with SteamVR and start with it (install.sh); --uninstall undoes it
+//   fratio --install       register with SteamVR and start with it (install.sh), or keep that off if it was turned off;
+//                          --uninstall undoes it
 //   fratio --live          print what the running Fratio sees now
 //   fratio --shot out.png [--details] [--report appid] [--live-text "name|line|WxH"]
 //                          draw the tab to a picture, no SteamVR (tests)
 //   fratio --restart       what the Restart button does, from outside (kill -USR1)
 //   fratio --after PID     wait for that Fratio to be gone first, then run (the Restart button uses it, with --open)
+//   fratio --updated       say in the tab that this is the new version (after its own update, with --after)
 //   fratio --layout        check that no text runs into other text or out of its box, with the longest texts there are
 //                          [--layout-shots folder] also draws each page tested
 //   fratio --selftest      check the sums and the black-sides test on made-up pictures
@@ -70,7 +72,7 @@
 #include <thread>
 #include <vector>
 
-static const char* VERSION = "0.6.0";
+static const char* VERSION = "0.7.0";
 static const char* APP_KEY = "fratio.overlay";
 static const char* DASH_KEY = "fratio.dashboard";
 static const double LW = 1920, LH = 1080;   // the tab is laid out on a 1920x1080 page
@@ -698,11 +700,15 @@ struct Engine {
       setLive("Draws " + sz + ".");
   }
 
+  // The game book says this game really draws wide (fratio.py leaves the note as the game starts): its 16:9 videos
+  // and menus have black sides, and that doesn't mean the game can't.
+  bool fillsWide() const { return fileExists(g_data + "/fills_wide/" + std::to_string(app)); }
+
   void decide() {
     float t = (float)curW / curH / picAspect;
     Look want;
     if (isNormal(t)) want = Look::Normal;
-    else if (learned.insideSessions(app, curW, curH) >= 2) want = Look::Inside;
+    else if (learned.insideSessions(app, curW, curH) >= 2 && !fillsWide()) want = Look::Inside;
     else want = Look::Shaped;
     if (want != look || (want == Look::Shaped && std::fabs(t - texel) > 0.005f)) {
       apply(want, t);
@@ -787,6 +793,7 @@ struct Engine {
     if (learned.get(app, curW, curH) == "fills") return;
     auto now = Clock::now();
     if (now < nextLook || secs(sizeSince, now) > 240) return;
+    if (fillsWide()) return;
     XDisp* st = steam();
     uint32_t f = 0;
     if (!st) return;
@@ -968,8 +975,8 @@ static std::string shellQuote(const std::string& s) {
   return o + "'";
 }
 
-static std::string runHelper(const std::string& args) {
-  std::string cmd = "python3 -I " + shellQuote(g_appDir + "/fratio.py") + " " + args + " 2>>" +
+static std::string runHelper(const std::string& args, const char* script = "fratio.py") {
+  std::string cmd = "python3 -I " + shellQuote(g_appDir + "/" + script) + " " + args + " 2>>" +
                     shellQuote(g_data + "/helper-errors.txt");
   std::string out;
   FILE* p = popen(cmd.c_str(), "r");
@@ -983,6 +990,8 @@ static std::string runHelper(const std::string& args) {
 }
 
 struct Job {
+  const char* script;   // which helper: fratio.py (games) or update.py (a newer Fratio)
+  explicit Job(const char* s = "fratio.py") : script(s) {}
   std::mutex mu;
   std::thread th;
   std::atomic<bool> busy{false}, done{false};
@@ -996,7 +1005,7 @@ struct Job {
     what = label;
     gameId = id;
     th = std::thread([this, args] {
-      std::string r = runHelper(args);
+      std::string r = runHelper(args, script);
       std::lock_guard<std::mutex> l(mu);
       result = r;
       done = true;
@@ -1013,6 +1022,16 @@ struct Job {
   }
   void finish() {
     if (th.joinable()) th.join();
+  }
+  // Closing: waits this long at most. False: it's still going, and is left to it (nothing may touch this Job after).
+  bool finishWithin(double s) {
+    for (auto t0 = Clock::now(); busy && !done && secs(t0, Clock::now()) < s;) usleep(50000);
+    if (busy && !done) {
+      th.detach();
+      return false;
+    }
+    finish();
+    return true;
   }
 };
 
@@ -1087,6 +1106,24 @@ static double text(cairo_t* cr, const std::string& s, double x, double y, double
   g_object_unref(l);
   return h;
 }
+// How tall a wrapped text will be, for a box made to fit it.
+static double textHeight(cairo_t* cr, const std::string& s, double px, bool bold, double maxw, int maxLines) {
+  PangoLayout* l = pango_cairo_create_layout(cr);
+  PangoFontDescription* fd = pango_font_description_from_string("Noto Sans");
+  pango_font_description_set_absolute_size(fd, px * PANGO_SCALE);
+  pango_font_description_set_weight(fd, bold ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL);
+  pango_layout_set_font_description(l, fd);
+  pango_layout_set_width(l, (int)(maxw * PANGO_SCALE));
+  pango_layout_set_wrap(l, PANGO_WRAP_WORD_CHAR);
+  pango_layout_set_ellipsize(l, PANGO_ELLIPSIZE_END);
+  pango_layout_set_height(l, -maxLines);
+  pango_layout_set_text(l, s.c_str(), -1);
+  int w, h;
+  pango_layout_get_pixel_size(l, &w, &h);
+  pango_font_description_free(fd);
+  g_object_unref(l);
+  return h;
+}
 static double textWidth(cairo_t* cr, const std::string& s, double px, bool bold) {
   PangoLayout* l = pango_cairo_create_layout(cr);
   PangoFontDescription* fd = pango_font_description_from_string("Noto Sans");
@@ -1126,7 +1163,8 @@ static void drawMark(cairo_t* cr, double cx, double cy, double s, double alpha =
 }
 
 enum Kind { HIT_MASTER, HIT_SEG, HIT_DETAILS, HIT_PANEL, HIT_DEFAULT, HIT_REPORT, HIT_ASK, HIT_RSHAPE, HIT_RCHIP,
-            HIT_RSEND, HIT_RCANCEL, HIT_INDEX, HIT_RESTART, HIT_CLOSE, HIT_CYES, HIT_CRESTART, HIT_CNO };
+            HIT_RISSUE, HIT_RNOTE, HIT_RSEND, HIT_RCANCEL, HIT_INDEX, HIT_RESTART, HIT_CLOSE, HIT_AUTOSTART, HIT_UPDATE,
+            HIT_CYES, HIT_CRESTART, HIT_CNO, HIT_UYES, HIT_UNO };   // from HIT_CYES on: buttons on a panel
 
 // The list of games and its alphabet strip (like an iPhone's), on the 1920x1080 page.
 static const double LIST_TOP = 396, LIST_BOTTOM = 966, CARD_H = 128, CARD_GAP = 10;
@@ -1136,16 +1174,25 @@ static const char* LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ#";
 static const int NLET = 27;
 
 // The report's questions: Fratio's word for each answer (fratio.py ANSWERS) and the button's text.
-static const int NQ = 4;
-static const char* Q_TITLE[NQ] = {"The picture", "How it ran", "Menus and HUD", "Controller, quit"};
-static const char* Q_KEY[NQ][5] = {{"right", "bars", "stretched", "cut", "nostart"},
-                                    {"smooth", "ok", "choppy", "unplayable", nullptr},
-                                    {"fine", "edges", "cut", "skip", nullptr},
-                                    {"yes", "no", "skip", nullptr, nullptr}};
-static const char* Q_TEXT[NQ][5] = {{"Looks right", "Black bars", "Stretched", "Cut off", "Didn't start"},
-                                     {"Smooth", "OK", "Choppy", "Unplayable", nullptr},
-                                     {"Fine", "Off the edges", "Cut off", "Didn't look", nullptr},
-                                     {"Worked", "Didn't work", "Didn't try", nullptr, nullptr}};
+static const int NQ = 5, NA = 6;
+static const char* Q_TITLE[NQ] = {"Picture", "Performance", "Menus and HUD", "Controller, quit", "First time opened"};
+static const char* Q_SUB[NQ] = {nullptr, "(fps)", "(optional)", "(optional)", "(on this Frame)"};
+static const char* Q_KEY[NQ][NA] = {{"right", "stayed", "bars", "stretched", "cut", "nostart"},
+                                     {"smooth", "ok", "choppy", "slideshow"},
+                                     {"fine", "edges", "cut", "skip"},
+                                     {"yes", "no", "skip"},
+                                     {"first", "before"}};
+static const char* Q_TEXT[NQ][NA] = {{"Looks right", "Stayed 16:9", "Black bars", "Stretched", "Cut off", "Didn't start"},
+                                      {"Smooth, 60+", "OK, 45 to 60", "Choppy, 15 to 45", "Slideshow (potato)"},   // under 15
+                                      {"Fine", "Off the edges", "Cut off", "Didn't look"},
+                                      {"Worked", "Didn't work", "Didn't try"},
+                                      {"Yes, first time", "No, opened before"}};
+// What went wrong, as many as fit (fratio.py ISSUES).
+static const int NI = 6;
+static const char* I_KEY[NI] = {"wrongsize", "ingame", "reverted", "menus", "restart", "froze"};
+static const char* I_TEXT[NI] = {"Opened at the wrong size", "Had to set the size in the game", "Changed size by itself later",
+                                 "Menus or videos stay 16:9", "Only right after a restart", "Froze or crashed"};
+static const int NOTE_MAX = 240;   // letters in the note (fratio.py and the board cut it there too)
 struct Hit { Kind kind; int row, col; double x, y, w, h; };
 
 struct UI {
@@ -1155,10 +1202,25 @@ struct UI {
   bool details = false;
   bool reporting = false;   // the Report panel is open
   bool closing = false;     // the "Close Fratio?" question is open
-  enum Leave { STAY, QUIT, RESTART } leave = STAY;   // what the person asked for: the main loop does it
+  enum Leave { STAY, QUIT, RESTART, UPDATED } leave = STAY;   // what the person asked for: the main loop does it
+
+  // Starting with SteamVR: SteamVR keeps the choice (its Startup settings show the same one), the main loop asks it.
+  enum Auto { AUTO_UNKNOWN, AUTO_ON, AUTO_OFF } autoStart = AUTO_UNKNOWN;
+  int wantAuto = -1;        // 1 or 0: the switch was tapped
+
+  // A newer Fratio (update.py): the main loop looks for one, and installs it when Update now is pressed.
+  Job upJob{"update.py"};
+  bool updating = false;    // the "Fratio x is ready" panel is open
+  bool wantInstall = false;
+  std::string newV, newWhat, newWhy, upErr, upState;   // newV empty: none that Fratio knows of
+  bool newNeeded = false;
+  bool installing() const { return wantInstall || (upJob.busy && upJob.what == "install"); }
   long rId = 0;
   std::string rName, rShape;
-  int rAns[NQ] = {-1, -1, -1, -1};
+  int rAns[NQ] = {-1, -1, -1, -1, -1};
+  bool rIssue[NI] = {};
+  std::string rNote;        // typed on SteamVR's keyboard, if they like
+  bool wantKeyboard = false, typing = false;   // the note was tapped: the main loop opens the keyboard; it's open
   int hoverKind = -1, hoverRow = -1, hoverCol = -1;
   std::string msg = "Looking for your games...";
   bool msgErr = false;
@@ -1244,14 +1306,76 @@ struct UI {
     rName = name;
     rShape = shape.empty() || shape == "?" ? "16:9" : shape;
     for (int q = 0; q < NQ; q++) rAns[q] = -1;
+    for (bool& i : rIssue) i = false;
+    rNote.clear();
+    wantKeyboard = false;
   }
 
-  bool panel() const { return details || reporting || closing; }
+  // The answers as fratio.py report takes them, after the game and shape.
+  std::string reportWords() const {
+    std::string s, issues;
+    for (int q = 0; q < NQ; q++) s += std::string(" ") + (rAns[q] >= 0 ? Q_KEY[q][rAns[q]] : "skip");
+    for (int i = 0; i < NI; i++)
+      if (rIssue[i]) issues += (issues.empty() ? "" : ",") + std::string(I_KEY[i]);
+    s += " " + (issues.empty() ? "none" : issues);
+    if (!rNote.empty()) s += " " + shellQuote(rNote);
+    return s;
+  }
+
+  // What update.py said. Returns true: it did what it was asked.
+  bool tookUpdate(const std::string& out, bool install) {
+    for (auto& line : split(out, '\n')) {
+      auto f = split(line, '\t');
+      if (f[0] == "newer" && f.size() >= 5) {
+        if (f[1] != newV) upErr.clear();
+        newV = f[1];
+        newNeeded = f[2] == "1";
+        newWhat = f[3];
+        newWhy = f[4];
+        upState = newV + " is ready";
+        return true;
+      }
+      if (f[0] == "newest") {
+        newV.clear();
+        upErr.clear();
+        updating = false;
+        upState = "the newest version";
+        return true;
+      }
+      if (f[0] == "installed") return true;
+      if (f[0] == "error" && f.size() >= 2) {
+        if (!install) {
+          if (newV.empty()) upState = "couldn't look for a newer version yet";
+          return false;
+        }
+        upErr = f[1];
+      }
+    }
+    if (install) {
+      if (upErr.empty()) upErr = "The update stopped before it finished. Try again; Details has the log.";
+      if (!updating) {
+        msg = "Not updated: " + upErr;
+        msgErr = true;
+      }
+    }
+    return false;
+  }
+
+  bool panel() const { return details || reporting || closing || updating; }
   void activate(const Hit& h) {
     if (closing) {
       if (h.kind == HIT_CYES) leave = QUIT;
       else if (h.kind == HIT_CRESTART) leave = RESTART;
       else if (h.kind != HIT_PANEL) closing = false;
+      return;
+    }
+    if (updating) {
+      if (h.kind == HIT_UYES && !installing()) {
+        wantInstall = true;
+        upErr.clear();
+      } else if (h.kind != HIT_PANEL) {
+        padBack();
+      }
       return;
     }
     if (details) {
@@ -1261,6 +1385,8 @@ struct UI {
     if (reporting) {
       if (h.kind == HIT_RSHAPE) rShape = shapes()[h.col];
       else if (h.kind == HIT_RCHIP) rAns[h.row] = rAns[h.row] == h.col ? -1 : h.col;
+      else if (h.kind == HIT_RISSUE) rIssue[h.col] = !rIssue[h.col];
+      else if (h.kind == HIT_RNOTE) wantKeyboard = true;
       else if (h.kind == HIT_RCANCEL) reporting = false;
       else if (h.kind == HIT_RSEND) {
         if (rAns[0] < 0 || rAns[1] < 0) {
@@ -1280,13 +1406,27 @@ struct UI {
           parse(out, m, e);
         }
         std::string args = "report " + std::to_string(rId) + " " + rShape;
-        for (int q = 0; q < NQ; q++) args += std::string(" ") + (rAns[q] >= 0 ? Q_KEY[q][rAns[q]] : "skip");
+        args += reportWords();
         msg = "Sending your report for " + rName + "...";
         msgErr = false;
         job.start(args, "report", rId);
         reporting = false;
       }
       return;  // anything else (the panel itself) does nothing while it's open
+    }
+    if (h.kind == HIT_UPDATE) {
+      updating = true;
+      return;
+    }
+    if (h.kind == HIT_INDEX) return;  // the strip works on press and drag (main loop)
+    if (installing()) {   // its own files are being replaced: nothing else now
+      msg = "One moment, Fratio is putting its new version in. It closes and opens again by itself.";
+      msgErr = false;
+      return;
+    }
+    if (h.kind == HIT_AUTOSTART) {
+      wantAuto = autoStart == AUTO_ON ? 0 : 1;
+      return;
     }
     if (h.kind == HIT_CLOSE) {
       closing = true;
@@ -1315,7 +1455,6 @@ struct UI {
       }
       return;
     }
-    if (h.kind == HIT_INDEX) return;  // the strip works on press and drag (main loop)
     if (job.busy && job.what != "status") {
       msg = "One moment, still working on the last change.";
       msgErr = false;
@@ -1435,13 +1574,41 @@ struct UI {
     cairo_paint(cr);
 
     // Title, version tag, the shapes in one line
-    drawMark(cr, 118, 88, 96);
-    text(cr, "Fratio", 186, 40, 60, true, TEXT);
+    double up = newV.empty() ? 0 : 20;   // a little higher when there's an update to tell of under it
+    drawMark(cr, 118, 88 - up, 96);
+    text(cr, "Fratio", 186, 40 - up, 60, true, TEXT);
     double tw = textWidth(cr, "Fratio", 60, true);
-    box(cr, 186 + tw + 18, 62, 92, 40, 6, PANEL2, BORDER, 1.5);
-    label(cr, std::string("v") + VERSION, 186 + tw + 18, 62, 92, 40, 22, false, DIM, 1, 6);
-    label(cr, "The Frame's screen, shaped to your game. 16:10 is the Steam Deck's shape.", 186, 112, 930, 46, 27, false, DIM,
-          0, 0);
+    box(cr, 186 + tw + 18, 62 - up, 92, 40, 6, PANEL2, BORDER, 1.5);
+    label(cr, std::string("v") + VERSION, 186 + tw + 18, 62 - up, 92, 40, 22, false, DIM, 1, 6);
+    if (newV.empty()) {
+      label(cr, "The Frame's screen, shaped to your game. 16:10 is the Steam Deck's shape.", 186, 112, 930, 46, 27, false,
+            DIM, 0, 0);
+    } else {   // a newer Fratio, in place of that line
+      double bx = 70, by = 106, bw = 1046, bh = 54;
+      bool hv = !panel() && hoverKind == HIT_UPDATE;
+      box(cr, bx, by, bw, bh, 10, hv ? ACCENT : ACCENT_DARK, newNeeded ? WARN : ACCENT, 2);
+      label(cr, installing() ? "Putting Fratio " + newV + " in..."
+                : newNeeded ? "Fratio " + newV + " fixes a problem in this version. Tap here to update."
+                            : "Fratio " + newV + " is ready. Tap here to see what's new and update.",
+            bx, by, bw, bh, 25, true, TEXT, 0, 22);
+      hits.push_back({HIT_UPDATE, 0, 0, bx, by, bw, bh});
+    }
+
+    // Starting with SteamVR, on or off (not shown while SteamVR doesn't know Fratio: there's nothing to switch)
+    if (autoStart != AUTO_UNKNOWN) {
+      bool on = autoStart == AUTO_ON, hv = !panel() && hoverKind == HIT_AUTOSTART;
+      double bx = 736, by = 34, bw = 380, bh = 52, pw = 88, ph = 34, px = bx + bw - pw - 12, py = by + (bh - ph) / 2;
+      box(cr, bx, by, bw, bh, 10, hv ? PANEL : PANEL2, hv ? ACCENT : BORDER, 2);
+      label(cr, "Start with SteamVR", bx, by, bw - pw - 16, bh, 25, false, TEXT, 0, 18);
+      rrect(cr, px, py, pw, ph, ph / 2);
+      fill(cr, on ? ACCENT : FAINT);
+      cairo_fill(cr);
+      cairo_arc(cr, on ? px + pw - ph / 2 : px + ph / 2, py + ph / 2, ph / 2 - 4, 0, 2 * M_PI);
+      fill(cr, TEXT);
+      cairo_fill(cr);
+      text(cr, on ? "ON" : "OFF", on ? px + 32 : px + pw - 32, py + 5, 17, true, on ? TEXT : BG, -1, 1);
+      hits.push_back({HIT_AUTOSTART, 0, 0, bx, by, bw, bh});
+    }
 
     // Fratio itself: start it again, or close it (SteamVR's own close button under the tab does the same)
     for (int i = 0; i < 2; i++) {
@@ -1617,6 +1784,7 @@ struct UI {
     if (details) drawDetails(cr);
     if (reporting) drawReport(cr);
     if (closing) drawClosing(cr);
+    if (updating) drawUpdate(cr);
 
     // Bottom bar: what just happened, and Details. The pointing hint says how to pick with the controller in use.
     std::string hint = msg;
@@ -1626,7 +1794,7 @@ struct UI {
       hint = "Move the cursor with the touchpad. Press the pad in to pick.";
     text(cr, hint, 70, 1000, 26, false, msgErr ? WARN : CYAN, 1520, 0, 2);
     double dx = 1650, dy = 990, dw = 200, dh = 66;
-    bool hd = hoverKind == HIT_DETAILS && !reporting && !closing;
+    bool hd = hoverKind == HIT_DETAILS && !reporting && !closing && !updating;
     box(cr, dx, dy, dw, dh, 10, hd ? PANEL : PANEL2, BORDER, 2);
     label(cr, details ? "Back" : "Details", dx, dy, dw, dh, 28, false, TEXT);   // "Close" means closing Fratio
     hits.push_back({HIT_DETAILS, 0, 0, dx, dy, dw, dh});
@@ -1690,9 +1858,11 @@ struct UI {
     text(cr, "Close Fratio?", x + 40, y + 30, 40, true, TEXT, w - 80);
     double cy = y + 104;
     cy += text(cr, live.app ? std::string("The game you're playing goes back to the normal 16:9 screen now. Your picked shapes are kept.")
-                            : std::string("While it's closed, every game plays on the normal 16:9 screen. Your picked shapes are kept."),
+                            : std::string("While it's closed, a game still starts at the shape you picked for it, but Fratio isn't there to check what it draws."),
                x + 40, cy, 25, false, TEXT, w - 80, 0, 2) + 14;
-    text(cr, "To open it again: the dashboard's + menu, then Fratio. It also starts by itself the next time SteamVR starts.",
+    text(cr, std::string("To open it again: the dashboard's + menu, then Fratio.") +
+                 (autoStart == AUTO_ON ? " It also starts by itself the next time SteamVR starts."
+                  : autoStart == AUTO_OFF ? " It won't start by itself: Start with SteamVR is off." : ""),
          x + 40, cy, 23, false, DIM, w - 80, 0, 2);
     const char* words[3] = {"Close Fratio", "Restart it", "Cancel"};
     Kind kinds[3] = {HIT_CYES, HIT_CRESTART, HIT_CNO};
@@ -1707,35 +1877,102 @@ struct UI {
     hits.insert(hits.begin(), mine.begin(), mine.end());
   }
 
+  // "Fratio x is ready": what's new in it, and Update now.
+  void drawUpdate(cairo_t* cr) {
+    dim(cr);
+    bool now = installing();
+    const std::string kept = "Your picks are kept. Fratio closes and opens again by itself when it's done. Close your game first if "
+                             "one is running. The full notes are on github.com/RxVreality/fratio, under Releases.";
+    double w = 1100, x = (LW - w) / 2, in = w - 80;
+    std::string what = newWhat.empty() ? "This release has no notes." : newWhat, why;
+    if (newNeeded) why = newWhy.empty() ? std::string("The version you have has a problem this one fixes.") : newWhy;
+    double hWhy = why.empty() ? 0 : textHeight(cr, why, 24, false, in, 3) + 14, hWhat = textHeight(cr, what, 25, false, in, 8) + 18,
+           hKept = textHeight(cr, kept, 22, false, in, 3), hErr = upErr.empty() ? 0 : textHeight(cr, upErr, 24, false, in, 3) + 16;
+    double h = 140 + hWhy + hWhat + hKept + hErr + 134, y = (LH - h) / 2 - 20;
+    box(cr, x, y, w, h, 14, PANEL, ACCENT_DARK, 2);
+    hits.insert(hits.begin(), {HIT_PANEL, -1, 0, x, y, w, h});
+    text(cr, now ? "Putting Fratio " + newV + " in..." : "Fratio " + newV + " is ready", x + 40, y + 30, 40, true, TEXT, in);
+    text(cr, std::string("You have ") + VERSION + ".", x + 40, y + 90, 23, false, DIM, in);
+    double cy = y + 140;
+    if (hWhy > 0) text(cr, why, x + 40, cy, 24, false, WARN, in, 0, 3);
+    cy += hWhy;
+    text(cr, what, x + 40, cy, 25, false, TEXT, in, 0, 8);
+    cy += hWhat;
+    text(cr, kept, x + 40, cy, 22, false, DIM, in, 0, 3);
+    cy += hKept + 16;
+    if (hErr > 0) text(cr, upErr, x + 40, cy, 24, false, WARN, in, 0, 3);
+    std::vector<Hit> mine;
+    auto button = [&](const char* word, Kind k, double bx, double bw, bool main) {
+      double by = y + h - 106, bh = 72;
+      bool hv = hoverKind == k;
+      box(cr, bx, by, bw, bh, 12, main ? (hv ? ACCENT : ACCENT_DARK) : hv ? PANEL : PANEL2, main || hv ? ACCENT : BORDER, 2);
+      label(cr, word, bx, by, bw, bh, 27, main, TEXT);
+      mine.push_back({k, 0, 0, bx, by, bw, bh});
+    };
+    if (now) {
+      label(cr, "Downloading it, checking it, then installing it.", x + 40, y + h - 106, in - 260, 72, 25, false, CYAN, 0, 0);
+      button("Hide this", HIT_UNO, x + w - 280, 240, false);
+    } else {
+      button(upErr.empty() ? "Update now" : "Try again", HIT_UYES, x + 40, 500, true);
+      button("Not now", HIT_UNO, x + 560, 500, false);
+    }
+    hits.insert(hits.begin(), mine.begin(), mine.end());
+  }
+
   // The Report panel: a few big buttons, and Fratio adds the facts it knows.
   void drawReport(cairo_t* cr) {
     dim(cr);
     double x = 200, y = 30, w = 1520, h = 940;
+    const double CH = 56, ROW = 76;   // a button's height, and from one question to the next
     box(cr, x, y, w, h, 14, PANEL, ACCENT_DARK, 2);
     hits.insert(hits.begin(), {HIT_PANEL, -1, 0, x, y, w, h});
     text(cr, "How does " + rName + " look and run?", x + 40, y + 26, 38, true, TEXT, w - 80);
-    text(cr, "Your report goes on the public community board, so others know what to expect. No account, two taps.",
+    text(cr, "Your report goes on the public community board, so others know what to expect. Two taps are enough.",
          x + 40, y + 80, 23, false, DIM, w - 80);
     std::vector<Hit> mine;
     auto chip = [&](double cx, double cy, double cw, const std::string& label, bool sel, Kind k, int row, int col) {
       bool hv = hoverKind == k && hoverRow == row && hoverCol == col;
-      box(cr, cx, cy, cw, 64, 10, sel ? ACCENT : hv ? PANEL2 : BG, sel ? ACCENT : BORDER, 2);
-      ::label(cr, label, cx, cy, cw, 64, 25, sel, TEXT);
-      mine.push_back({k, row, col, cx, cy, cw, 64});
+      box(cr, cx, cy, cw, CH, 10, sel ? ACCENT : hv ? PANEL2 : BG, sel ? ACCENT : BORDER, 2);
+      ::label(cr, label, cx, cy, cw, CH, 23, sel, TEXT);
+      mine.push_back({k, row, col, cx, cy, cw, CH});
     };
-    double cy = y + 130;
-    text(cr, "Played at", x + 40, cy + 16, 25, true, TEXT);
-    for (int c = 0; c < 4; c++) chip(x + 330 + c * 182, cy, 170, shapes()[c], rShape == shapes()[c], HIT_RSHAPE, 0, c);
-    cy += 96;
-    for (int q = 0; q < NQ; q++) {
-      text(cr, Q_TITLE[q], x + 40, cy + 16, 25, true, TEXT);
-      if (q >= 2) text(cr, "(if you like)", x + 40, cy + 46, 18, false, FAINT);
-      for (int a = 0; a < 5 && Q_TEXT[q][a]; a++)
-        chip(x + 330 + a * 228, cy, 216, Q_TEXT[q][a], rAns[q] == a, HIT_RCHIP, q, a);
-      cy += 104;
+    auto title = [&](double cy, const char* t, const char* sub) {
+      text(cr, t, x + 40, cy + (sub ? 2 : 12), 25, true, TEXT);
+      if (sub) text(cr, sub, x + 40, cy + 33, 18, false, FAINT);
+    };
+    const double left = x + 318, gap = 12, step = (w - 40 - 318 + gap) / NA;   // six buttons fill a row
+    double cy = y + 124;
+    title(cy, "Aspect ratio", nullptr);
+    for (int c = 0; c < 4; c++) chip(left + c * step, cy, step - gap, shapes()[c], rShape == shapes()[c], HIT_RSHAPE, 0, c);
+    cy += ROW;
+    auto question = [&](int q, double cw) {
+      title(cy, Q_TITLE[q], Q_SUB[q]);
+      for (int a = 0; a < NA && Q_TEXT[q][a]; a++)
+        chip(left + a * (cw + gap), cy, cw, Q_TEXT[q][a], rAns[q] == a, HIT_RCHIP, q, a);
+      cy += ROW;
+    };
+    question(0, step - gap);
+    question(1, 1.5 * step - gap);
+    title(cy, "Anything go wrong?", "(select all that apply)");
+    for (int i = 0; i < NI; i++)
+      chip(left + i % 3 * 2 * step, cy + i / 3 * (CH + gap), 2 * step - gap, I_TEXT[i], rIssue[i], HIT_RISSUE, i / 3, i);
+    cy += CH + gap + ROW;
+    question(4, 2 * step - gap);
+    question(2, step - gap);
+    question(3, step - gap);
+    title(cy, "Notes", "(optional)");
+    {
+      bool hv = hoverKind == HIT_RNOTE;
+      double nw = 6 * step - gap;
+      box(cr, left, cy, nw, CH, 10, hv ? PANEL2 : BG, typing ? ACCENT : BORDER, 2);
+      text(cr, rNote.empty() ? std::string("Tap to type something the buttons don't cover") : rNote, left + 20, cy + 13, 23,
+           false, rNote.empty() ? FAINT : TEXT, nw - 40);
+      mine.push_back({HIT_RNOTE, 0, 0, left, cy, nw, CH});
     }
+    cy += ROW;
     text(cr, "Fratio adds what it knows: the game, the shape, the size it really drew, its engine and Proton version, and "
-             "Fratio's version. Nothing personal: reports are anonymous.", x + 40, cy + 4, 20, false, FAINT, w - 80, 0, 2);
+             "Fratio's version. Reports are anonymous. A note is never shown on the board: only Fratio's maker reads it.",
+         x + 40, cy + 6, 19, false, FAINT, w - 640, 0, 4);
     bool ready = rAns[0] >= 0 && rAns[1] >= 0;
     double by = y + h - 100;
     box(cr, x + w - 560, by, 300, 70, 12, ready ? ACCENT : PANEL2, ready ? ACCENT : BORDER, 2);
@@ -1753,6 +1990,7 @@ struct UI {
     box(cr, x, y, w, h, 14, PANEL, BORDER, 2);
     hits.insert(hits.begin(), {HIT_PANEL, -1, 0, x, y, w, h});
     text(cr, "Details", x + 36, y + 26, 40, true, TEXT);
+    text(cr, std::string("Fratio ") + VERSION + (upState.empty() ? "" : ": " + upState), x + 206, y + 40, 22, false, CYAN, 520);
     text(cr, "Point anywhere outside to go back", x + w - 36, y + 40, 22, false, DIM, -1, 2);
     double cy = y + 92;
     cy += text(cr,
@@ -1797,7 +2035,7 @@ struct UI {
   }
 
   // ------------------------------------------------------------------------------- controllers (pads.h)
-  int panelId() const { return closing ? 3 : reporting ? 2 : details ? 1 : 0; }
+  int panelId() const { return updating ? 4 : closing ? 3 : reporting ? 2 : details ? 1 : 0; }
   static bool same(const Hit& a, const Hit& b) { return a.kind == b.kind && a.row == b.row && a.col == b.col; }
   static const Hit* findIn(const std::vector<Hit>& v, const Hit& f) {
     for (auto& h : v)
@@ -1808,8 +2046,9 @@ struct UI {
   // What the highlight can land on: the open panel's buttons, or everything on the page.
   bool focusable(const Hit& h) const {
     if (h.kind == HIT_PANEL || h.kind == HIT_INDEX) return false;
+    if (updating) return h.kind == HIT_UYES || h.kind == HIT_UNO;
     if (closing) return h.kind == HIT_CYES || h.kind == HIT_CRESTART || h.kind == HIT_CNO;
-    if (reporting) return h.kind == HIT_RSHAPE || h.kind == HIT_RCHIP || h.kind == HIT_RSEND || h.kind == HIT_RCANCEL;
+    if (reporting) return h.kind >= HIT_RSHAPE && h.kind <= HIT_RCANCEL;
     if (details) return h.kind == HIT_DETAILS;
     return true;
   }
@@ -1818,8 +2057,8 @@ struct UI {
     hoverRow = focus.row;
     hoverCol = focus.col;
   }
-  // Where the highlight starts: Cancel in "Close Fratio?", the first answer in Report, Back in Details, and on the
-  // page the picked shape of the first game in view.
+  // Where the highlight starts: Update now, Cancel in "Close Fratio?", the first answer in Report, Back in Details, and
+  // on the page the picked shape of the first game in view.
   void pickFocus() {
     const Hit *best = nullptr, *first = nullptr, *firstSeg = nullptr, *pickedSeg = nullptr, *master = nullptr;
     int p = panelId(), firstRow = -1;
@@ -1946,7 +2185,10 @@ struct UI {
   }
   // B / Circle: closes the open panel.
   void padBack() {
-    if (closing) closing = false;
+    if (updating) {
+      updating = false;
+      upErr.clear();   // read by now
+    } else if (closing) closing = false;
     else if (reporting) reporting = false;
     else if (details) details = false;
   }
@@ -2167,6 +2409,7 @@ static const std::string LONG = "The Extraordinarily Long Adventures of Captain 
                          "Remastered Game of the Year Edition";
 static void fillTest(UI& ui, bool lng) {
   ui.m.loaded = true;
+  ui.autoStart = lng ? UI::AUTO_OFF : UI::AUTO_ON;
   ui.m.defShape = lng ? "16:10" : "16:9";
   ui.m.defCount = lng ? 1888 : 0;
   for (int i = 0; i < 12; i++) {
@@ -2181,8 +2424,8 @@ static void fillTest(UI& ui, bool lng) {
     g.credits = lng ? "Aspect-ratio fix by Somebody With A Long Name (MIT), from AnyAspectRatio by TLin-Y; mod loader BepInEx "
                       "(LGPL-2.1); ultra-wide mod by p1xel8ted (GPL-3.0); and everyone who tested it on their own machines." : "";
     for (const char* sh : {"16:9", "16:10", "21:9", "32:9"}) g.sizes.push_back({sh, i % 2 ? "untested" : "no"});
-    if (lng) g.community["16:10"] = "1888 of 1999 say it looks right, often unplayable";
-    if (lng) g.mine = "Cut off or zoomed in, unplayable (2026-12-16)";
+    if (lng) g.community["16:10"] = "1888 of 1999 say it looks right, often a slideshow";
+    if (lng) g.mine = "Cut off or zoomed in, slideshow (potato) (2026-12-16)";
     ui.m.games.push_back(g);
   }
   for (int i = 0; i < 60; i++) ui.m.log.push_back("2026-12-16 17:00:00 " + (lng ? LONG + ": " + LONG : std::string("ok")));
@@ -2402,8 +2645,31 @@ static int selftest() {
     check(ui.focus.kind == HIT_RCHIP && ui.focus.row == 1, "  down: the next question");
     act(pads::PRESS);
     check(ui.rAns[1] == ui.focus.col, "  A picks that answer");
+    {  // the rest of the panel, tapped with the laser
+      check(ui.reportWords() == std::string(" skip ") + Q_KEY[1][ui.rAns[1]] + " skip skip skip none", "  nothing else picked: skipped");
+      auto tap = [&](Kind k, int col) {
+        for (auto h : std::vector<Hit>(ui.hits))
+          if (h.kind == k && h.col == col) { ui.activate(h); break; }
+        draw();
+      };
+      tap(HIT_RISSUE, 0);
+      tap(HIT_RISSUE, 1);
+      tap(HIT_RISSUE, 5);
+      tap(HIT_RISSUE, 5);
+      check(ui.rIssue[0] && ui.rIssue[1] && !ui.rIssue[5], "  what went wrong: several fit, a second tap takes one back");
+      tap(HIT_RNOTE, 0);
+      check(ui.wantKeyboard, "  the note: asks for SteamVR's keyboard");
+      ui.wantKeyboard = false;
+      for (int& a : ui.rAns) a = 0;
+      ui.rNote = "it's $HOME";
+      check(ui.reportWords() == " right smooth fine yes first wrongsize,ingame 'it'\\''s $HOME'", "  the words fratio.py gets, the note quoted");
+    }
     act(pads::BACK);
     check(!ui.reporting, "  B: Report closes");
+    ui.openReport(ui.m.games[0].id, ui.m.games[0].name, "16:9");
+    check(!ui.rIssue[0] && ui.rNote.empty() && ui.rAns[4] == -1, "  the next report starts empty");
+    ui.reporting = false;
+    draw();
     act(pads::CURSOR);   // a touchpad: the cursor appears where the highlight was
     check(ui.padMode == 2, "  a touchpad: the cursor takes over");
     for (auto& h : ui.hits)
@@ -2414,6 +2680,55 @@ static int selftest() {
     act(pads::CLICK_UP);
     check(ui.closing, "  the pad pressed in: Close is clicked");
     act(pads::BACK);
+  }
+  {  // starting with SteamVR, and a newer Fratio
+    UI ui;
+    fillTest(ui, false);
+    auto draw = [&] { cairo_surface_destroy(renderPage(ui, TEX_W, TEX_H)); };
+    auto has = [&](Kind k) { for (auto& h : ui.hits) if (h.kind == k) return true; return false; };
+    auto tap = [&](Kind k) {
+      draw();
+      for (auto& h : ui.hits)
+        if (h.kind == k) {
+          Hit on, hh = h;
+          if (ui.hitAt(hh.x + hh.w / 2, hh.y + hh.h / 2, on)) ui.activate(on);
+          break;
+        }
+      draw();
+    };
+    tap(HIT_AUTOSTART);
+    check(ui.wantAuto == 0, "Start with SteamVR on: a tap asks for off");
+    ui.wantAuto = -1;
+    ui.autoStart = UI::AUTO_OFF;
+    tap(HIT_AUTOSTART);
+    check(ui.wantAuto == 1, "  off: a tap asks for on");
+    ui.autoStart = UI::AUTO_UNKNOWN;
+    draw();
+    check(!has(HIT_AUTOSTART), "  SteamVR doesn't know Fratio: no switch");
+    check(!has(HIT_UPDATE), "no newer Fratio: no Update button");
+    check(!ui.tookUpdate("error\tCouldn't reach GitHub.\n", false) && !has(HIT_UPDATE) && !ui.msgErr,
+          "  GitHub out of reach: tried again later, nothing said");
+    check(ui.tookUpdate("newer\t9.0.0\t0\tBetter.\t\n", false), "a newer one is out");
+    tap(HIT_UPDATE);
+    check(ui.updating && has(HIT_UYES) && has(HIT_UNO), "  tapped: the panel opens");
+    tap(HIT_UNO);
+    check(!ui.updating && !ui.wantInstall, "  Not now: it closes, nothing starts");
+    tap(HIT_UPDATE);
+    tap(HIT_UYES);
+    check(ui.wantInstall && ui.updating && !has(HIT_UYES), "  Update now: it starts, once");
+    tap(HIT_UNO);
+    tap(HIT_CLOSE);
+    check(!ui.updating && !ui.closing, "  hidden meanwhile: Close waits for it");
+    ui.wantInstall = false;
+    check(!ui.tookUpdate("error\tA game is running.\n", true) && ui.msgErr && ui.msg.find("A game is running.") != std::string::npos,
+          "  it couldn't: the tab says why");
+    tap(HIT_UPDATE);
+    check(ui.updating && ui.upErr == "A game is running.", "  and so does the panel");
+    check(!ui.tookUpdate("", true) && !ui.upErr.empty(), "  a helper that says nothing counts as not installed");
+    check(ui.tookUpdate("installed\t9.0.0\n", true), "  installed");
+    ui.tookUpdate("newest\t0.7.0\n", false);
+    draw();
+    check(!ui.updating && !has(HIT_UPDATE), "  the newest one runs: the button is gone");
   }
   printf(fails ? "%d FAILED\n" : "ALL PASSED\n", fails);
   return fails;
@@ -2480,8 +2795,27 @@ static int layoutCheck(const std::string& shots) {
     { UI ui; fillIn(ui, lng); ui.m.master = false; page(n + ", Fratio off", ui); }
     { UI ui; fillIn(ui, lng); ui.scroll = ui.scrollTarget = 333; page(n + ", scrolled", ui); }
     { UI ui; fillIn(ui, lng); ui.closing = true; page(n + ", Close Fratio", ui); }
-    { UI ui; fillIn(ui, lng); ui.details = true; page(n + ", Details", ui); }
-    { UI ui; fillIn(ui, lng); ui.openReport(101, ui.m.games[1].name, "16:10"); ui.rAns[0] = ui.rAns[1] = 3; page(n + ", Report", ui); }
+    { UI ui; fillIn(ui, !lng); ui.autoStart = ui.autoStart == UI::AUTO_ON ? UI::AUTO_OFF : UI::AUTO_ON; ui.closing = true;
+      page(n + ", Close Fratio, the switch the other way", ui); }
+    { UI ui; fillIn(ui, lng); ui.details = true; ui.upState = "couldn't look for a newer version yet"; page(n + ", Details", ui); }
+    auto newer = [&](UI& ui, bool err) {
+      fillIn(ui, lng);
+      std::string more;
+      for (int i = 0; i < 12; i++) more += "One more thing this version does, said in a few words. ";
+      ui.tookUpdate("newer\t" + std::string(lng ? "10.20.30-test10" : "0.8.0") + "\t" + (lng ? "1" : "0") + "\t" +
+                    (lng ? more : "Small fixes.") + "\t" + (lng ? more : ""), false);
+      if (err) ui.upErr = "A game is running, and updating restarts Fratio. Close the game first (Steam button, then Exit "
+                          "game), then try again.";
+    };
+    { UI ui; newer(ui, false); page(n + ", an update is ready", ui); }
+    { UI ui; newer(ui, false); ui.wantInstall = true; page(n + ", an update going in", ui); }
+    { UI ui; newer(ui, false); ui.updating = true; page(n + ", Update", ui); }
+    { UI ui; newer(ui, true); ui.updating = true; page(n + ", Update, it didn't work", ui); }
+    { UI ui; newer(ui, false); ui.updating = ui.wantInstall = true; page(n + ", Update, going in", ui); }
+    { UI ui; fillIn(ui, lng); ui.openReport(101, ui.m.games[1].name, "16:10"); ui.rAns[0] = ui.rAns[1] = 3; page(n + ", Report", ui);
+      ui.rIssue[0] = ui.rIssue[1] = ui.rIssue[4] = true; ui.rAns[4] = 0;
+      ui.rNote = lng ? std::string(NOTE_MAX, 'W') : "The size only stuck after I set it in the video menu.";
+      page(n + ", Report, a problem", ui); }
   }
   { UI ui; page("still loading", ui); }
   { UI ui; ui.m.loaded = true; page("no games", ui); }
@@ -2505,8 +2839,13 @@ static void onAgain(int) { g_again = true; }   // fratio --restart
 
 // A fresh copy of Fratio (the one on disk now, so an update takes over too) that waits for this one to be gone. As its
 // own user service when there's systemd: if this one runs as a service, everything it started itself ends with it.
-static void startAgain() {
+// open: with its tab up; updated: it says so there.
+static void startAgain(bool open, bool updated) {
   std::string prog = g_appDir + "/fratio", pid = std::to_string(getpid());
+  std::vector<const char*> args = {"--after", pid.c_str()};
+  if (open) args.push_back("--open");
+  if (updated) args.push_back("--updated");
+  args.push_back(nullptr);
   pid_t c = fork();
   if (c == 0) {
     setsid();
@@ -2514,15 +2853,22 @@ static void startAgain() {
     for (int fd = 0; fd < 3; fd++) dup2(nul, fd);
     for (int fd = 3; fd < 256; fd++) close(fd);
     std::string unit = "--unit=fratio-again-" + pid;
+    auto with = [&](std::vector<const char*> v) {   // these words, then Fratio's own
+      v.insert(v.end(), args.begin(), args.end());
+      return v;
+    };
     pid_t s = fork();
     if (s == 0) {
-      execlp("systemd-run", "systemd-run", "--user", "--collect", "--quiet", unit.c_str(), prog.c_str(), "--after",
-             pid.c_str(), "--open", (char*)nullptr);
+      auto v = with({"systemd-run", "--user", "--collect", "--quiet", unit.c_str(), prog.c_str()});
+      execvp(v[0], (char* const*)v.data());
       _exit(127);
     }
     int st = 1;
     if (s > 0) waitpid(s, &st, 0);
-    if (st != 0) execl(prog.c_str(), prog.c_str(), "--after", pid.c_str(), "--open", (char*)nullptr);
+    if (st != 0) {
+      auto v = with({prog.c_str()});
+      execv(v[0], (char* const*)v.data());
+    }
     _exit(0);
   }
   int st = 0;
@@ -2539,6 +2885,32 @@ static bool readMaster() {
   return v == std::string::npos || s.compare(v, 5, "false") != 0;
 }
 
+// Whether SteamVR starts Fratio by itself: SteamVR's own setting, the one under Startup in its Settings too.
+static UI::Auto readAutoStart() {
+  auto A = vr::VRApplications();
+  if (!A || !A->IsApplicationInstalled(APP_KEY)) return UI::AUTO_UNKNOWN;
+  return A->GetApplicationAutoLaunch(APP_KEY) ? UI::AUTO_ON : UI::AUTO_OFF;
+}
+
+// A game started while Fratio wasn't running has the launch wrapper's own helper (fratio-watch.sh) shaping its screen.
+// Two at once would fight over it, so the helper is asked to stop first: it puts gamescope's scaler back as it goes, and
+// Fratio then takes the game over.
+static void stopWatchers() {
+  // Its own processes only: "/bin/sh /home/.../fratio-watch.sh <appid> ..."
+  const char* find = "pgrep -u \"$(id -u)\" -f '^[^ ]*sh [^ ]*/fratio-watch[.]sh [0-9]' >/dev/null 2>&1";
+  if (system(find) != 0) return;
+  logf("a game's own screen helper is running: taking over from it");
+  if (system("timeout 8 systemctl --user stop 'fratio-watch-*' >/dev/null 2>&1") != 0) logf("systemctl couldn't stop it");
+  if (system("pkill -TERM -u \"$(id -u)\" -f '^[^ ]*sh [^ ]*/fratio-watch[.]sh [0-9]' >/dev/null 2>&1") != 0) return;
+  for (int i = 0; i < 25 && system(find) == 0; i++) usleep(200000);   // it finishes its 2 s wait first
+}
+
+static double bootSecs() {   // counts while the headset sleeps too, unlike the steady clock
+  timespec t{};
+  clock_gettime(CLOCK_BOOTTIME, &t);
+  return t.tv_sec + t.tv_nsec / 1e9;
+}
+
 static int registerApp(bool install) {
   vr::EVRInitError e;
   vr::VR_Init(&e, vr::VRApplication_Utility);
@@ -2550,11 +2922,12 @@ static int registerApp(bool install) {
   auto A = vr::VRApplications();
   int rc = 0;
   if (install) {
+    bool keepOff = readAutoStart() == UI::AUTO_OFF;   // installed before, with that turned off: it stays off
     auto r = A->AddApplicationManifest(manifest.c_str(), false);
-    auto r2 = A->SetApplicationAutoLaunch(APP_KEY, true);
-    printf("SteamVR: app added (%s), starts with SteamVR (%s)\n", A->GetApplicationsErrorNameFromEnum(r),
-           A->GetApplicationsErrorNameFromEnum(r2));
-    logf("installed: AddApplicationManifest %d, SetApplicationAutoLaunch %d", (int)r, (int)r2);
+    auto r2 = A->SetApplicationAutoLaunch(APP_KEY, !keepOff);
+    printf("SteamVR: app added (%s), %s (%s)\n", A->GetApplicationsErrorNameFromEnum(r),
+           keepOff ? "doesn't start with SteamVR, as you set it" : "starts with SteamVR", A->GetApplicationsErrorNameFromEnum(r2));
+    logf("installed: AddApplicationManifest %d, SetApplicationAutoLaunch(%s) %d", (int)r, keepOff ? "off, as it was" : "on", (int)r2);
     rc = (r == vr::VRApplicationError_None && r2 == vr::VRApplicationError_None) ? 0 : 3;
   } else {
     A->SetApplicationAutoLaunch(APP_KEY, false);
@@ -2573,7 +2946,9 @@ int main(int argc, char** argv) {
   std::string shot, liveText, shotPad, shotCursor;
   long shotReport = 0;
   double shotIndexY = -1, shotScroll = 0;
-  bool shotDetails = false, shotClosing = false, open = false;
+  bool shotDetails = false, shotClosing = false, open = false, updated = false;
+  bool shotAutoOff = false, shotUpdating = false, shotIssues = false;
+  std::string shotNewer;
   long after = 0;
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
@@ -2637,9 +3012,14 @@ int main(int argc, char** argv) {
     if (a == "--shot" && i + 1 < argc) shot = argv[++i];
     else if (a == "--details") shotDetails = true;
     else if (a == "--closing") shotClosing = true;
+    else if (a == "--autostart-off") shotAutoOff = true;
+    else if (a == "--newer" && i + 1 < argc) shotNewer = argv[++i];           // as if this version were out
+    else if (a == "--updating") shotUpdating = true;                          // and its panel open
+    else if (a == "--updated") updated = true;
     else if (a == "--after" && i + 1 < argc) after = atol(argv[++i]);
     else if (a == "--live-text" && i + 1 < argc) liveText = argv[++i];
     else if (a == "--report" && i + 1 < argc) shotReport = atol(argv[++i]);
+    else if (a == "--issues") shotIssues = true;                              // with --report: some problems picked
     else if (a == "--index-y" && i + 1 < argc) shotIndexY = atof(argv[++i]);  // as if pointing at the strip there
     else if (a == "--scroll" && i + 1 < argc) shotScroll = atof(argv[++i]);
     else if (a == "--pad" && i + 1 < argc) shotPad = argv[++i];               // e.g. down,down,right: the highlight
@@ -2669,12 +3049,22 @@ int main(int argc, char** argv) {
       ui.details = true;
     }
     ui.closing = shotClosing;
+    ui.autoStart = shotAutoOff ? UI::AUTO_OFF : UI::AUTO_ON;
+    if (!shotNewer.empty()) {   // version|what's new
+      auto f = split(shotNewer, '|');
+      ui.tookUpdate("newer\t" + f[0] + "\t0\t" + (f.size() > 1 ? f[1] : "") + "\t", false);
+      ui.updating = shotUpdating;
+    }
     ui.indexY = shotIndexY;
     ui.scroll = ui.scrollTarget = shotScroll;
     for (auto& g : ui.m.games)
       if (g.id == shotReport) {
         ui.openReport(g.id, g.name, g.cur);
         ui.rAns[0] = 0;  // as if "Looks right" was tapped
+        if (shotIssues) {   // and a problem: it opened small the first time, and needed its own settings
+          ui.rAns[1] = ui.rAns[4] = 0;
+          ui.rIssue[0] = ui.rIssue[1] = true;
+        }
       }
     if (!shotPad.empty() || !shotCursor.empty()) {  // a controller: the highlight moved, or the touchpad's cursor
       cairo_surface_destroy(renderPage(ui, TEX_W, TEX_H));
@@ -2686,7 +3076,8 @@ int main(int argc, char** argv) {
         if (f->second == pads::PRESS) {  // only what can't change a game: a picture must never set a shape
           const Hit* h = UI::findIn(ui.hits, ui.focus);
           if (h && (h->kind == HIT_SEG || h->kind == HIT_DEFAULT || h->kind == HIT_MASTER || h->kind == HIT_RSEND ||
-                    h->kind == HIT_CYES || h->kind == HIT_CRESTART || h->kind == HIT_RESTART))
+                    h->kind == HIT_CYES || h->kind == HIT_CRESTART || h->kind == HIT_RESTART ||
+                    h->kind == HIT_AUTOSTART || h->kind == HIT_UYES))
             continue;
         }
         ui.padAct(pads::Action{f->second}, Clock::now());
@@ -2778,18 +3169,25 @@ int main(int argc, char** argv) {
     cairo_surface_destroy(ic);
   }
 
+  stopWatchers();
   Engine eng;
   eng.master = readMaster();
   eng.tidy();
   UI ui;
+  ui.autoStart = readAutoStart();
+  if (updated) ui.msg = std::string("Updated: this is Fratio ") + VERSION + ".";
   ui.job.start("status", "status", 0);
+  const char* noCheck = getenv("FRATIO_NO_UPDATE_CHECK");
+  const bool checks = !noCheck || !*noCheck || !strcmp(noCheck, "0");
+  double nextCheck = bootSecs() + 5;   // looking for a newer Fratio
+  int checksFailed = 0;
   logf("Fratio %s running", VERSION);
   if (open) O->ShowDashboard(DASH_KEY);
 
   bool dirty = true, visible = false;
   auto lastTick = Clock::now() - std::chrono::seconds(1), lastStatus = Clock::now(), lastUpload = Clock::now() - std::chrono::seconds(1);
   uint32_t lastLiveApp = 0;
-  auto lastFrame = Clock::now();
+  auto lastFrame = Clock::now(), lastAuto = lastFrame;
   auto lastSync = Clock::now() - std::chrono::seconds(580);  // the first one about 20 s after start
   pads::Pads ctrls;
   ctrls.logLine = [](const char* s) { logf("%s", s); };
@@ -2843,6 +3241,19 @@ int main(int argc, char** argv) {
           ui.pressed = ui.dragging = ui.scrubbing = false;
           dirty = true;
           break;
+        case vr::VREvent_KeyboardDone:
+          if (ui.typing && ui.reporting) {
+            char b[NOTE_MAX * 4 + 1] = "";   // UTF-8: up to 4 bytes a letter
+            O->GetKeyboardText(b, sizeof b);
+            ui.rNote = b;
+          }
+          ui.typing = false;
+          dirty = true;
+          break;
+        case vr::VREvent_KeyboardClosed:   // put away without Done: the note stays as it was
+          ui.typing = false;
+          dirty = true;
+          break;
         case vr::VREvent_OverlayShown:
           dirty = true;
           break;
@@ -2855,7 +3266,7 @@ int main(int argc, char** argv) {
     }
     if (g_again) ui.leave = UI::RESTART;
     if (ui.leave != UI::STAY) {
-      logf(ui.leave == UI::RESTART ? "Restart was pressed" : "Close was pressed");
+      logf(ui.leave == UI::RESTART ? "Restart was pressed" : ui.leave == UI::UPDATED ? "updated" : "Close was pressed");
       g_stop = true;
       break;
     }
@@ -2863,10 +3274,72 @@ int main(int argc, char** argv) {
     bool vis = O->IsOverlayVisible(dash);
     if (vis && !visible) {
       ui.closing = false;   // an old question isn't still there  // just opened: fresh news
+      if (!ui.installing()) ui.updating = false;
       dirty = true;
-      if (!ui.job.busy) { ui.job.start("status", "status", 0); lastStatus = now; }
+      if (!ui.job.busy && !ui.installing()) { ui.job.start("status", "status", 0); lastStatus = now; }
     }
+    if (!vis) ui.typing = false;   // the keyboard went with the dashboard
     visible = vis;
+
+    if (ui.wantKeyboard) {   // the note in a report
+      ui.wantKeyboard = false;
+      auto r = O->ShowKeyboardForOverlay(dash, vr::k_EGamepadTextInputModeNormal, vr::k_EGamepadTextInputLineModeSingleLine,
+                                         vr::KeyboardFlag_Modal, "A note for Fratio's maker", NOTE_MAX, ui.rNote.c_str(), 0);
+      ui.typing = r == vr::VROverlayError_None;
+      if (!ui.typing) {
+        logf("the keyboard didn't open: %s", O->GetOverlayErrorNameFromEnum(r));
+        ui.msg = "SteamVR's keyboard didn't open. The report can go without a note.";
+        ui.msgErr = true;
+      }
+      dirty = true;
+    }
+
+    // Starting with SteamVR: the switch in the tab, and whatever SteamVR's own Startup settings say meanwhile.
+    if (ui.wantAuto >= 0) {
+      bool on = ui.wantAuto == 1;
+      ui.wantAuto = -1;
+      auto r = vr::VRApplications()->SetApplicationAutoLaunch(APP_KEY, on);
+      ui.autoStart = readAutoStart();
+      lastAuto = now;
+      bool took = ui.autoStart == (on ? UI::AUTO_ON : UI::AUTO_OFF);
+      logf("start with SteamVR: asked for %s, SteamVR said %d, %s", on ? "on" : "off", (int)r, took ? "done" : "it didn't change");
+      ui.msg = !took ? "SteamVR didn't change it. The same switch is in SteamVR's Settings, under Startup / Shutdown."
+               : on  ? "Fratio starts with SteamVR from now on."
+                     : "Fratio won't start by itself any more. To open it: the dashboard's + menu, then Fratio.";
+      ui.msgErr = !took;
+      dirty = true;
+    } else if (visible && secs(lastAuto, now) > 2) {
+      lastAuto = now;
+      auto a = readAutoStart();
+      if (a != ui.autoStart) { ui.autoStart = a; dirty = true; }
+    }
+
+    // A newer Fratio: GitHub is asked soon after the start and every 6 hours. A check that couldn't reach it (the
+    // Frame's Wi-Fi comes back a little after it wakes) is tried again after 1, 2, 5, 15 and then every 30 minutes.
+    std::string upOut;
+    if (ui.upJob.take(upOut)) {
+      std::string knew = ui.newV;
+      bool install = ui.upJob.what == "install", ok = ui.tookUpdate(upOut, install);
+      if (!ui.newV.empty() && ui.newV != knew) logf("Fratio %s is out (this is %s)", ui.newV.c_str(), VERSION);
+      static const double again[] = {60, 120, 300, 900, 1800};
+      if (!install) {
+        checksFailed = ok ? 0 : checksFailed + 1;
+        nextCheck = bootSecs() + (ok ? 6 * 3600 : again[std::min(checksFailed, 5) - 1]);
+      } else if (ok) {
+        ui.leave = UI::UPDATED;   // the new one is in place: start it
+      }
+      dirty = true;
+    }
+    if (!ui.upJob.busy && !ui.job.busy && ui.leave == UI::STAY) {
+      if (ui.wantInstall) {
+        logf("Update now was pressed (%s)", ui.newV.c_str());
+        ui.upJob.start(std::string("install ") + VERSION, "install", 0);
+        ui.wantInstall = false;
+        dirty = true;
+      } else if (checks && bootSecs() >= nextCheck) {
+        ui.upJob.start(std::string("check ") + VERSION, "check", 0);
+      }
+    }
 
     // Controllers: read only while the tab is open (and closed again when it shuts, so a game never pays for it).
     if (visible) {
@@ -2880,6 +3353,7 @@ int main(int argc, char** argv) {
       lastPadPoll = now;
       auto acts = ctrls.poll(secs(t0, now), dt);
       if (secs(padsOpenedAt, now) < 0.25) acts.clear();   // the press that opened the dashboard isn't for the tab
+      if (ui.typing) acts.clear();   // it's for the keyboard
       for (auto& a : acts) {
         if (ui.padAct(a, now)) dirty = true;
         lastPadAct = now;
@@ -2902,7 +3376,7 @@ int main(int argc, char** argv) {
         dirty = true;
         if (eng.live.app != lastLiveApp) {  // a game started or ended: its "running" changed
           lastLiveApp = eng.live.app;
-          if (!ui.job.busy) { ui.job.start("status", "status", 0); lastStatus = now; }
+          if (!ui.job.busy && !ui.installing()) { ui.job.start("status", "status", 0); lastStatus = now; }
         }
       }
     }
@@ -2929,12 +3403,12 @@ int main(int argc, char** argv) {
     }
     // Games installed since the last look get the every-game shape: soon after start, when the tab opens (at most
     // every 2 minutes) and every 10 minutes.
-    if (!ui.job.busy && ui.m.loaded && ui.m.defShape != "16:9" &&
+    if (!ui.job.busy && !ui.installing() && ui.m.loaded && ui.m.defShape != "16:9" &&
         (secs(lastSync, now) > 600 || (visible && secs(lastSync, now) > 120))) {
       ui.job.start("sync", "sync", 0);
       lastSync = now;
     }
-    if (visible && !ui.job.busy && secs(lastStatus, now) > (ui.details ? 3 : 6)) {
+    if (visible && !ui.job.busy && !ui.installing() && secs(lastStatus, now) > (ui.details ? 3 : 6)) {
       ui.job.start(ui.details ? "log 60" : "status", ui.details ? "log" : "status", 0);
       lastStatus = now;
     }
@@ -2965,9 +3439,13 @@ int main(int argc, char** argv) {
   }
   eng.endSession(true);
   ui.job.finish();
-  if (ui.leave == UI::RESTART) startAgain();
+  // An update being installed gets a moment to finish (it carries on by itself if not); a check is just left.
+  bool clean = ui.upJob.finishWithin(ui.installing() ? 10 : 0);
+  if (ui.leave == UI::RESTART) startAgain(true, false);
+  if (ui.leave == UI::UPDATED) startAgain(visible, true);
   logf("Fratio closed");
   vr::VR_Shutdown();   // Valve: before destroying textures handed to SteamVR
   uploader.shutdown();
+  if (!clean) _exit(0);   // that thread is still waiting, and uses what a normal end takes apart
   return 0;
 }

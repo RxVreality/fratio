@@ -245,6 +245,89 @@
       "credits": "Built-in support by Irrational Games / 2K."
     },
     {
+      "appid": 409710,
+      "name": "BioShock: Legacy Edition",
+      "method": "builtin",
+      "sizes": {
+        "16:10": "untested",
+        "21:9": "untested",
+        "32:9": "works"
+      },
+      "tested": {
+        "32:9": "2026-12-19, Steam Frame (community board): drew 2560x720 and looked right"
+      },
+      "note": "The game draws wide by itself; the HUD is stretched. If it asks to revert options as it starts, say no.",
+      "fills_wide": true,
+      "screen_settings": [
+        {
+          "kind": "ini",
+          "file": "{pfx}/drive_c/users/steamuser/AppData/Roaming/BioshockHD/Bioshock/Bioshock.ini",
+          "section": "WinDrv.WindowsClient",
+          "at_start": true,
+          "keys": {
+            "WindowedViewportX": "{w}",
+            "WindowedViewportY": "{h}",
+            "FullscreenViewportX": "{w}",
+            "FullscreenViewportY": "{h}"
+          }
+        }
+      ],
+      "credits": "Built-in support by 2K."
+    },
+    {
+      "appid": 1588550,
+      "name": "Cairn",
+      "method": "builtin",
+      "sizes": {
+        "16:10": "untested",
+        "21:9": "works",
+        "32:9": "untested"
+      },
+      "tested": {
+        "21:9": "2026-12-26, Steam Frame, Fratio 0.7.0: starts at 1720x720 and fills the shape"
+      },
+      "note": "The game draws wide by itself. Its cutscenes stay 16:9.",
+      "fills_wide": true,
+      "screen_settings": [
+        {
+          "kind": "yaml",
+          "file": "{pfx}/drive_c/users/steamuser/Saved Games/TheGameBakers/Cairn_RETAIL/PERSISTENT/PLAYER/CONFIGURATION.TXT",
+          "block": ["videoSettingsPerGpu", "Turnip Adreno"],
+          "at_start": true,
+          "keys": {
+            "resolutionWidth": "{w}",
+            "resolutionHeight": "{h}"
+          }
+        }
+      ],
+      "credits": "Built-in support by The Game Bakers."
+    },
+    {
+      "appid": 1227690,
+      "name": "Severed Steel",
+      "method": "builtin",
+      "sizes": {
+        "16:10": "untested",
+        "21:9": "works",
+        "32:9": "works"
+      },
+      "tested": {
+        "21:9": "2026-12-27, Steam Frame: starts at 1720x720, the main menu fills the shape (not played further)",
+        "32:9": "2026-12-27, Steam Frame: starts at 2560x720, the main menu fills the shape; also opened in the headset at this size"
+      },
+      "note": "The game draws wide by itself. If it goes 16:9 once, pick the wide size in its video settings: it keeps it.",
+      "screen_settings": [
+        {
+          "kind": "cfg",
+          "file": "{pfx}/drive_c/users/steamuser/AppData/Local/ThankYouVeryCool/Saved/Config/WindowsNoEditor/Settings.ini",
+          "section": "Settings",
+          "line": "r.setres",
+          "at_start": true
+        }
+      ],
+      "credits": "Built-in support by Greylock Studio."
+    },
+    {
       "appid": 1904480,
       "name": "Absolum",
       "method": "fix",

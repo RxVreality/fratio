@@ -6,8 +6,8 @@
     fratio.py default <shape>         the shape for every game that can do it (games with their own pick keep it)
     fratio.py sync                    give newly installed games the every-game shape (quiet)
     fratio.py master on|off           off: every game back to normal (choices kept); on: choices put back
-    fratio.py report <appid> <shape> <picture> <ran> <hud> <controls>
-                                      tell the community how the game looks and runs (see ANSWERS for the words);
+    fratio.py report <appid> <shape> <picture> <ran> <hud> <controls> [opened] [issue,issue or none] [note]
+                                      tell the community how the game looks and runs (see ANSWERS and ISSUES for the words);
                                       it goes straight to the community board, no account needed
     fratio.py send                    send reports still waiting (the Frame was offline) to the community board
     fratio.py log [lines]             the end of the log
@@ -309,12 +309,46 @@ def wr(p, s):
 
 
 def reg_section(s, section):
+    """Where a section is in a registry file or an .ini: (start, end), or None."""
     head = "[" + section.replace("\\", "\\\\") + "]"
     a = s.find(head)
     if a < 0:
         return None
     b = s.find("\n[", a + 1)
     return a, (len(s) if b < 0 else b)
+
+
+def yaml_block(s, names):
+    """Where a block is in a YAML file: (start, end) of the lines inside it, or None. names is the way down to it, one
+    name per level, each matched by how it starts (a graphics card's full name can change with its driver)."""
+    lo, hi, indent = 0, len(s), -1
+    for name in names:
+        found, pos = None, lo
+        level = None   # how far this level's own lines are indented: deeper ones belong to other blocks
+        for line in s[lo:hi].splitlines(True):
+            text = line.strip()
+            if text:
+                ind = len(line) - len(line.lstrip(" "))
+                if found is not None and ind <= level:
+                    hi = pos
+                    break
+                level = ind if level is None else level
+                if found is None and ind == level and ind > indent and text.startswith(name) and text.endswith(":"):
+                    found = pos + len(line)
+            pos += len(line)
+        if found is None:
+            return None
+        lo, indent = found, level
+    return lo, hi
+
+
+def rule_span(rule, s):
+    """The part of a settings file a rule is about: (start, end), or None if the file doesn't have it."""
+    if rule.get("block"):
+        return yaml_block(s, rule["block"])
+    if rule.get("section"):   # the same name can be in other sections too (an .ini's console ones)
+        return reg_section(s, rule["section"])
+    return 0, len(s)
 
 
 def rule_keys(rule):
@@ -329,8 +363,10 @@ def key_re(kind, key):
         return r"(?m)^(%s=)(\d+)" % k
     if kind == "kv":
         return r"(?m)^(\s*%s\s*=\s*)(\d+)" % k
+    if kind == "yaml":
+        return r"(?m)^( *%s: *)(\d+)" % k
     if kind == "cfg":
-        return r"(?m)^(%s )(\d+x\d+)" % k
+        return r"(?m)^(%s(?: |\s*=\s*))(\d+x\d+)" % k   # "resolution 1280x720", or "r.setres=1280x720f"
     if kind == "unityreg":
         return r'("%s_h\d+"=dword:)([0-9a-f]{8})' % k
     if kind == "unityxml":
@@ -343,11 +379,10 @@ def read_values(rule, path):
     if not os.path.isfile(path):
         return None
     s = rd(path)
-    if rule["kind"] == "unityreg":
-        sec = reg_section(s, rule["section"])
-        if not sec:
-            return None
-        s = s[sec[0]:sec[1]]
+    span = rule_span(rule, s)
+    if not span:
+        return None
+    s = s[span[0]:span[1]]
     vals = {}
     for k in rule_keys(rule):
         m = re.search(key_re(rule["kind"], k), s)
@@ -366,12 +401,10 @@ def write_values(rule, path, want):
     if not os.path.isfile(path):
         return "no file"
     s = rd(path)
-    lo, hi = 0, len(s)
-    if rule["kind"] == "unityreg":
-        sec = reg_section(s, rule["section"])
-        if not sec:
-            return "no section"
-        lo, hi = sec
+    span = rule_span(rule, s)
+    if not span:
+        return "no section"
+    lo, hi = span
     body = s[lo:hi]
     done = []
     for k, v in want.items():
@@ -987,6 +1020,41 @@ def set_shape(game, shape, steam, now=None):
     return "%s is set to %s. Start it from your library to play it at %s.%s" % (game.name, shape, shape, extra)
 
 
+# ------------------------------------------------------------------------------------------- as a game starts
+def at_start(appid, size):
+    """fratio-run.sh calls this right before a game in the book starts: "launch <appid> <WxH>".
+    - Saved settings marked "at_start" are written again: some games save another size when they close, or go back to
+      their own, so writing them only when a shape is picked isn't enough.
+    - "fills_wide" leaves a note for the fratio program: this game really draws wide, so 16:9 videos and menus with
+      black sides don't mean it can't.
+    Doesn't ask Steam anything or wait for Fratio's lock: a game is waiting for it."""
+    m = re.fullmatch(r"([1-9]\d*)x([1-9]\d*)", size)
+    if not m:
+        return
+    book = load_json(env("GAMES", os.path.join(HERE, "games.json")), {})
+    entry = next((e for e in book.get("games", []) if int(e["appid"]) == appid), None)
+    if not entry:
+        return
+    g = Game(entry, book.get("shapes", DEFAULT_SHAPES))
+    if entry.get("fills_wide"):
+        os.makedirs(os.path.join(DATA, "fills_wide"), exist_ok=True)
+        open(os.path.join(DATA, "fills_wide", str(appid)), "w").close()
+    if not g.inst:
+        return
+    for r in g.rules():
+        if not r.get("at_start"):
+            continue
+        path = expand(r["file"], g.ctx())
+        want = {k: expand(t, {"w": m.group(1), "h": m.group(2)}) for k, t in rule_keys(r).items()}
+        have = read_values(r, path)
+        if have is None or all(v is None or v == want[k] for k, v in have.items()):
+            print("saved size: %s" % ("not saved yet" if have is None else "already %s" % size))
+            continue
+        did = write_values(r, path, want)
+        print("saved size: was %s, now %s" % (json.dumps(have), did))
+        log("%s starts: it had saved %s; %s" % (g.name, json.dumps(have), did))
+
+
 # ------------------------------------------------------------------------------------------------- commands
 def plain_entry(appid, name, sup, engine):
     """A game the book doesn't have: which sizes to offer and why, from what's known about it.
@@ -1195,16 +1263,22 @@ def apply_default(games, steam, s, quiet=False):
 # can't go yet (the Frame offline, the board busy) waits in data/outbox/ and goes at the next try (status tries every
 # 15 minutes at most). community.json's "games" is everyone's reports added up, shown on each game's card; "url" is
 # where Fratio fetches a newer one (once a day, and soon after this Frame sends a report).
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 REPORT_DIR = os.path.join(DATA, "reports")
 OUTBOX = os.path.join(DATA, "outbox")   # reports not sent yet
 ANSWERS = {
-    "picture": {"right": "Looks right", "bars": "Black bars", "stretched": "Stretched", "cut": "Cut off or zoomed in",
+    "picture": {"right": "Looks right", "stayed": "Stayed 16:9", "bars": "Black bars", "stretched": "Stretched", "cut": "Cut off or zoomed in",
                 "nostart": "Didn't start"},
-    "ran": {"smooth": "Smooth", "ok": "OK", "choppy": "Choppy", "unplayable": "Unplayable"},
+    # frames per second: smooth 60 or more, ok 45 to 60, choppy 15 to 45, slideshow under 15. unplayable: the last button
+    # before 0.7.0, which had no numbers (kept for the reports that have it)
+    "ran": {"smooth": "Smooth", "ok": "OK", "choppy": "Choppy", "slideshow": "Slideshow (potato)", "unplayable": "Unplayable"},
     "hud": {"fine": "Fine", "edges": "Off at the far edges", "cut": "Cut off", "skip": "Didn't look"},
     "controls": {"yes": "Yes", "no": "No", "skip": "Didn't try"},
+    "opened": {"first": "First time on this Frame", "before": "Opened before", "skip": "Didn't say"},
 }
+# What went wrong, any number of them (the tab's I_KEY, the board's ISSUES)
+ISSUES = ("wrongsize", "ingame", "reverted", "menus", "restart", "froze")
+NOTE_MAX = 240   # letters in the note
 SESSIONS = os.path.join(DATA, "sessions.txt")   # written by the fratio program: appid, start, minutes, drawn size, look
 
 
@@ -1404,7 +1478,8 @@ def community_line(c):
     pic, ran = c.get("picture", {}), c.get("ran", {})
     right = pic.get("right", 0)
     best = max(ran.items(), key=lambda kv: kv[1])[0] if ran else ""
-    words = {"smooth": "mostly smooth", "ok": "mostly OK", "choppy": "often choppy", "unplayable": "often unplayable"}
+    words = {"smooth": "mostly smooth", "ok": "mostly OK", "choppy": "often choppy", "slideshow": "often a slideshow",
+             "unplayable": "often unplayable"}
     text = "%d of %d say it looks right" % (right, n) if n > 1 else ("1 report: %s" % ANSWERS["picture"].get(
         max(pic.items(), key=lambda kv: kv[1])[0], "?").lower() if pic else "1 report")
     if best:
@@ -1423,11 +1498,18 @@ def proton_of(appid):
     return m.group(1) if m else "native"
 
 
-def report(g, shape, answers, s, steam):
+def report(g, shape, answers, s, steam, issues=(), note=""):
     """Keep a report on the Frame and send it (see community.json). Returns the message for the person."""
     for k, v in answers.items():
         if v not in ANSWERS[k]:
             raise RuntimeError("Unknown answer %s for %s." % (v, k))
+    for i in issues:
+        if i not in ISSUES:
+            raise RuntimeError("Unknown answer %s for what went wrong." % i)
+    answers = dict(answers, issues=" ".join(i for i in ISSUES if i in issues))
+    note = " ".join(note.split())[:NOTE_MAX].strip()
+    if note:   # only sent when there is one
+        answers["note"] = note
     frame = this_frame()
     if not frame or frame[0] != "Steam Frame":
         raise RuntimeError("Reports only go from a Steam Frame, and Fratio can't see one here. If this is a Frame, "
@@ -1450,7 +1532,7 @@ def report(g, shape, answers, s, steam):
         if not os.path.exists(os.path.join(REPORT_DIR, name)):
             break
     save_json(os.path.join(REPORT_DIR, name), rep)
-    log("report kept: %s at %s: %s" % (g.name, shape, ", ".join("%s %s" % kv for kv in answers.items())))
+    log("report kept: %s at %s: %s" % (g.name, shape, ", ".join("%s %s" % kv for kv in answers.items() if kv[1] and kv[0] != "note")))
     save_json(os.path.join(OUTBOX, name), dict(facts, who=install_id(), **answers))   # what goes to the board
     sent, waiting = send_outbox(now=True)
     if answers["picture"] != "nostart" and not sess.get("drew"):   # the board doesn't count what nobody saw played
@@ -1470,6 +1552,9 @@ def report(g, shape, answers, s, steam):
 
 def main(argv):
     os.makedirs(DATA, exist_ok=True)
+    if len(argv) >= 4 and argv[1] == "launch" and argv[2].isdigit():
+        at_start(int(argv[2]), argv[3])
+        return 0
     old_log = os.path.join(DATA, "wideapp.log")   # its name while this was Wide Mode
     if os.path.isfile(old_log) and not os.path.exists(LOG):
         os.replace(old_log, LOG)
@@ -1576,13 +1661,16 @@ def main(argv):
             sent, waiting = send_outbox(now=True)
             emit("msg", "%d report%s sent, %d waiting." % (sent, "" if sent == 1 else "s", waiting))
         elif cmd == "report" and len(argv) >= 8:
-            # report <appid> <shape> <picture> <ran> <hud> <controls>
+            # report <appid> <shape> <picture> <ran> <hud> <controls> [opened] [issue,issue or none] [note]
             g = next((g for g in games if g.id == int(argv[2])), None)
             if not g:
                 raise RuntimeError("Fratio doesn't know game %s." % argv[2])
             if argv[3] not in shapes:
                 raise RuntimeError("Unknown shape %s." % argv[3])
-            emit("msg", report(g, argv[3], dict(zip(("picture", "ran", "hud", "controls"), argv[4:8])), s, steam))
+            more = argv[8:11] + ["skip", "none", ""][len(argv[8:11]):]
+            answers = dict(zip(("picture", "ran", "hud", "controls", "opened"), argv[4:8] + more[:1]))
+            issues = [] if more[1] == "none" else more[1].split(",")
+            emit("msg", report(g, argv[3], answers, s, steam, issues, more[2]))
         elif cmd == "log":
             n = int(argv[2]) if len(argv) > 2 else 40
             try:

@@ -59,6 +59,12 @@ jobs:
           ./fratio --shot shots/details.png --details
           ./fratio --shot shots/report.png --report 8870
 
+      - name: The Report panel (a pretend SteamVR, a pretend board)
+        working-directory: app
+        run: |
+          mkdir -p shots
+          REPORT_TEST_SHOTS=$PWD/shots sh tests/report_test.sh
+
       - name: Pack
         run: |
           v=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' app/fratio.py)
@@ -66,6 +72,13 @@ jobs:
             echo "The tag $GITHUB_REF_NAME doesn't match Fratio's version $v"; exit 1
           fi
           sh tools/make-release.sh "$v"
+
+      - name: Fratio updates itself (a pretend SteamVR, a pretend release)
+        run: |
+          v=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' app/fratio.py)
+          sh tools/make-update-test.sh "$v"
+          mkdir -p app/shots
+          UPDATE_TEST_SHOTS=$PWD/app/shots sh app/tests/update_test.sh
 
       # Build files can't be kept when the account's storage for private repos is full; that mustn't stop a
       # release, which keeps its own copy of the download.
