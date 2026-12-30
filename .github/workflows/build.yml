@@ -65,6 +65,10 @@ jobs:
           mkdir -p shots
           REPORT_TEST_SHOTS=$PWD/shots sh tests/report_test.sh
 
+      - name: Every game (a pretend SteamVR and Steam library)
+        working-directory: app
+        run: EVERYGAME_TEST_SHOTS=$PWD/shots sh tests/everygame_test.sh
+
       - name: Pack
         run: |
           v=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' app/fratio.py)

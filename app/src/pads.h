@@ -6,6 +6,8 @@
 //   The 2026 Steam Controller: its hidraw node. On the Frame it gets only hid-generic, so its buttons, sticks and pads
 //   have no input device; the report layout is SDL 3.4's (SDL_hidapi_steam_triton.c, TritonMTUNoQuat_t), the same one
 //   the Recalbox kit's frame_touch.py reads on this Frame.
+//   8BitDo's SF30 / SN30 Pro, Pro 2 and Pro 3: their hidraw node as well as evdev. Steam (SDL) switches them to a report
+//   of their own (0x04) that Linux's driver ignores, so their evdev node goes silent. Until then evdev has them.
 //   Steam's own virtual gamepads (28de:11ff) are skipped: they repeat a real controller that is read already.
 //
 // What the tab gets is a short list of actions: a direction (d-pad, left stick), press (A / Cross), back (B / Circle),
@@ -76,6 +78,7 @@ static int stickDir(double x, double y, int was) {
 struct Gamepad {
   struct Axis { int min = -32768, max = 32767; double v = 0; };
   Axis lx, ly, ry;
+  int scrollAxis = ABS_RY;   // the right stick's up and down: see openEvdev
   int hatx = 0, haty = 0;
   bool dpad[4] = {false, false, false, false};  // BTN_DPAD_UP, DOWN, LEFT, RIGHT
   int sdir = -1;
@@ -100,10 +103,10 @@ struct Gamepad {
     }
   }
   void abs(int code, int value) {
+    if (code == scrollAxis) ry.v = norm(ry, value);
     switch (code) {
       case ABS_X: lx.v = norm(lx, value); break;
       case ABS_Y: ly.v = norm(ly, value); break;
-      case ABS_RY: ry.v = norm(ry, value); break;
       case ABS_HAT0X: hatx = value < 0 ? -1 : value > 0 ? 1 : 0; break;
       case ABS_HAT0Y: haty = value < 0 ? -1 : value > 0 ? 1 : 0; break;
       default: break;
@@ -236,14 +239,48 @@ struct SteamPad {
   }
 };
 
+// 8BitDo pads in the format Steam switches them to: report 0x04 (SDL_hidapi_8bitdo.c). After the id: the d-pad (0 up,
+// clockwise to 7, anything else let go), sticks LX LY RX RY (0..255), two triggers, 16 buttons in the order of Linux's
+// gamepad buttons. Their normal report, 0x03, is left to evdev, so nothing counts twice.
+static bool bitdoPad(unsigned vendor, unsigned product) {   // the ones SDL switches
+  static const unsigned ids[] = {0x6000, 0x6100, 0x6001, 0x6101, 0x6002, 0x6102, 0x6003, 0x6006, 0x6009};
+  if (vendor != 0x2dc8) return false;
+  for (unsigned id : ids)
+    if (product == id) return true;
+  return false;
+}
+struct BitdoPad {
+  uint16_t was = 0;
+  bool have = false;
+  Gamepad pad;
+  void feed(const uint8_t* d, size_t n, double now, std::vector<Action>& out) {
+    if (n < 10 || d[0] != 0x04) return;
+    uint16_t b = (uint16_t)(d[8] | d[9] << 8);
+    if (!have) was = b;   // what's already held isn't a press
+    for (int i = 0; i < 16; i++)
+      if ((b ^ was) >> i & 1) pad.key(BTN_GAMEPAD + i, b >> i & 1, now, out);
+    was = b;
+    have = true;
+    static const int X[] = {0, 1, 1, 1, 0, -1, -1, -1}, Y[] = {-1, -1, 0, 1, 1, 1, 0, -1};
+    pad.hatx = d[1] < 8 ? X[d[1]] : 0;
+    pad.haty = d[1] < 8 ? Y[d[1]] : 0;
+    auto stick = [](uint8_t v) { return std::max(-1.0, (v - 128) / 127.0); };
+    pad.lx.v = stick(d[2]);
+    pad.ly.v = stick(d[3]);
+    pad.ry.v = stick(d[5]);
+    pad.sync(now, out);
+  }
+};
+
 // ------------------------------------------------------------------------------------------------ the devices
 struct Device {
-  enum Kind { GAMEPAD, TOUCHPAD, STEAM } kind;
+  enum Kind { GAMEPAD, TOUCHPAD, STEAM, BITDO } kind;
   std::string path, name;
   int fd = -1;
   Gamepad pad;
   Touchpad touch;
   SteamPad steam;
+  BitdoPad bitdo;
 };
 
 static bool bitSet(const unsigned long* bits, int n) {
@@ -321,7 +358,13 @@ struct Pads {
       int v = 0;
       if (absInfo(ABS_X, d.pad.lx.min, d.pad.lx.max, &v)) d.pad.lx.v = Gamepad::norm(d.pad.lx, v);
       if (absInfo(ABS_Y, d.pad.ly.min, d.pad.ly.max, &v)) d.pad.ly.v = Gamepad::norm(d.pad.ly, v);
-      if (absInfo(ABS_RY, d.pad.ry.min, d.pad.ry.max, &v)) d.pad.ry.v = Gamepad::norm(d.pad.ry, v);
+      // Over Bluetooth, Xbox pads and most 8BitDo ones have the right stick on Z and RZ. Where there's an RY, that's the
+      // stick, and Z and RZ are the triggers (PlayStation, and Xbox and 8BitDo pads with a cable or a USB receiver).
+      int zmin = 0, zmax = 0;
+      if (!absInfo(ABS_RY, d.pad.ry.min, d.pad.ry.max, &v) && absInfo(ABS_Z, zmin, zmax, nullptr) &&
+          absInfo(ABS_RZ, d.pad.ry.min, d.pad.ry.max, &v))
+        d.pad.scrollAxis = ABS_RZ;
+      if (absInfo(d.pad.scrollAxis, d.pad.ry.min, d.pad.ry.max, &v)) d.pad.ry.v = Gamepad::norm(d.pad.ry, v);
     } else {
       absInfo(ABS_MT_POSITION_X, d.touch.xmin, d.touch.xmax, nullptr);
       absInfo(ABS_MT_POSITION_Y, d.touch.ymin, d.touch.ymax, nullptr);
@@ -345,16 +388,17 @@ struct Pads {
       }
     }
     fclose(f);
-    if (vendor != 0x28de || product < 0x1302 || product > 0x1305) return;
+    bool steam = vendor == 0x28de && product >= 0x1302 && product <= 0x1305;
+    if (!steam && !bitdoPad(vendor, product)) return;
     std::string path = "/dev/" + node;
     int fd = ::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return;
     Device d;
-    d.kind = Device::STEAM;
+    d.kind = steam ? Device::STEAM : Device::BITDO;
     d.path = path;
     d.name = name;
     d.fd = fd;
-    note("controller: Steam Controller " + name + " (" + path + ")");
+    note((steam ? "controller: Steam Controller " : "controller: 8BitDo's own reports ") + name + " (" + path + ")");
     devs.push_back(d);
   }
   // Looks for controllers that aren't open yet (called when the tab opens, then every 2 s while it's open).
@@ -384,7 +428,7 @@ struct Pads {
     for (size_t i = 0; i < devs.size();) {
       Device& d = devs[i];
       bool gone = false;
-      if (d.kind == Device::STEAM) {
+      if (d.kind == Device::STEAM || d.kind == Device::BITDO) {
         uint8_t buf[128];
         for (int k = 0; k < 64; k++) {   // it reports about 130 times a second; only changes matter
           ssize_t n = read(d.fd, buf, sizeof buf);
@@ -393,9 +437,10 @@ struct Pads {
             break;
           }
           SteamState s;
-          if (parseSteam(buf, (size_t)n, s)) d.steam.feed(s, now, out);
+          if (d.kind == Device::BITDO) d.bitdo.feed(buf, (size_t)n, now, out);
+          else if (parseSteam(buf, (size_t)n, s)) d.steam.feed(s, now, out);
         }
-        d.steam.pad.tick(now, dt, out);
+        (d.kind == Device::BITDO ? d.bitdo.pad : d.steam.pad).tick(now, dt, out);
       } else {
         struct input_event ev[64];
         for (;;) {
@@ -430,6 +475,26 @@ struct Pads {
     }
     return out;
   }
+};
+
+// Whether SteamVR gives the gamepad to Fratio's tab. Several panels can be open at once (the tab, the bar under it, a
+// game); SteamVR lets one of them have the gamepad, and Select moves it on. It tells an app with
+// VREvent_VRInputFocusChanged (406): pid 0, or the app's own, means the app has it. Until SteamVR has said anything
+// the tab listens, as it did before, so a SteamVR that never says so doesn't leave the controller dead.
+struct InputFocus {
+  enum { UNKNOWN, MINE, OTHER } state = UNKNOWN;
+  double since = -9;
+  // Returns whether it changed.
+  bool changed(uint32_t pid, uint32_t me, double now) {
+    auto s = pid == 0 || pid == me ? MINE : OTHER;
+    if (s == state) return false;
+    if (s == MINE && state == OTHER) since = now;
+    state = s;
+    return true;
+  }
+  // The press that moved the gamepad here isn't for the tab.
+  bool listen(double now) const { return state != OTHER && now - since >= 0.25; }
+  void closed() { state = UNKNOWN; since = -9; }
 };
 
 }  // namespace pads

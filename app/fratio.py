@@ -3,8 +3,8 @@
 
     fratio.py status                  every game Fratio can shape: installed? running? its shape now
     fratio.py set <appid> <shape>     16:9 puts the game back exactly as it was; 16:10 / 21:9 / 32:9 give it that screen
-    fratio.py default <shape>         the shape for every game that can do it (games with their own pick keep it)
-    fratio.py sync                    give newly installed games the every-game shape (quiet)
+    fratio.py default <shape>         gives every game that can do it this shape now, the ones picked by hand too
+    fratio.py sync                    the same for games installed since, or that were running then (quiet)
     fratio.py master on|off           off: every game back to normal (choices kept); on: choices put back
     fratio.py report <appid> <shape> <picture> <ran> <hud> <controls> [opened] [issue,issue or none] [note]
                                       tell the community how the game looks and runs (see ANSWERS and ISSUES for the words);
@@ -19,14 +19,15 @@ Two kinds of game:
     tells the game's engine the size as it starts (Unity, Unreal, Source, Godot). support.json says what's known about
     it (PCGamingWiki's ultrawide rating, Steam Frame Verified or Playable), which decides what's offered.
 Fratio's dashboard program shapes the floating screen to whatever the game really draws, so a game that can't do a
-size simply stays normal 16:9. "Every game" (fratio.py default) gives one shape to every game with reason to think it
-can do it; games with their own pick keep theirs.
+size simply stays normal 16:9. "Every game" (fratio.py default) gives one shape to every game with reason to think it can
+do it. A shape picked for one game after that is its own, until Every game is pressed again.
 Everything a change replaces is written down first, under data/state/<appid>/, and 16:9 puts it back: Steam's launch
 options and screen size for the game, the screen size the game saved in its own settings, and any mod files.
 
 Output is one record per line, fields split by tabs:
     master  on|off
-    default shape count    (the every-game shape, and how many games here can take it)
+    default shape count total waiting   (the every-game shape, how many of the games here are at it now, and how many
+                           will still get it: they were running, or are new)
     game    appid name installed running ready shape choice status credits
     size    appid shape works|untested|try|no
     community appid shape text   (everyone's reports for that shape, in one line)
@@ -164,11 +165,42 @@ class Steam:
     def set(self, appid, res, opts):
         if self.fake:
             d = load_json(self.fake, {})
-            d[str(appid)] = {"opts": opts, "res": res}
+            d.setdefault(str(appid), {}).update({"opts": opts, "res": res})
             save_json(self.fake, d)
             return
         self.js("SteamClient.Apps.SetAppResolutionOverride(%d, %s)" % (appid, json.dumps(res)))
         self.js("SteamClient.Apps.SetAppLaunchOptions(%d, %s)" % (appid, json.dumps(opts)))
+
+    def tools(self):
+        """{appid: compatibility tool} for the games that have one picked in Steam (Properties, Compatibility)."""
+        if self.fake:
+            return {int(k): v["tool"] for k, v in load_json(self.fake, {}).items() if v.get("tool")}
+        try:
+            with open(os.path.join(STEAM, "config", "config.vdf"), encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except OSError:
+            return {}
+        m = re.search(r'"CompatToolMapping"\s*\{((?:[^{}]|\{[^{}]*\})*)\}', text)
+        out = {}
+        for appid, body in re.findall(r'"(\d+)"\s*\{([^{}]*)\}', m.group(1) if m else ""):
+            name = re.search(r'"name"\s+"([^"]*)"', body)
+            if name and name.group(1):
+                out[int(appid)] = name.group(1)
+        return out
+
+    def set_tool(self, appid, tool):
+        """Picks a game's compatibility tool ("" for Steam's own choice). True once Steam has written it down."""
+        if self.fake:
+            d = load_json(self.fake, {})
+            d.setdefault(str(appid), {"opts": "", "res": "Default"})["tool"] = tool
+            save_json(self.fake, d)
+        else:
+            self.js("SteamClient.Apps.SpecifyCompatTool(%d, %s)" % (appid, json.dumps(tool)))
+        for _ in range(20):
+            if self.tools().get(appid, "") == tool:
+                return True
+            time.sleep(0.5)
+        return False
 
 
 # ---------------------------------------------------------------------------------------------------- the library
@@ -235,7 +267,8 @@ def find_install(appid):
 
 # Steam's own tools are in the library too; they're not games.
 NOT_GAMES = re.compile(r"^(Proton|Steam Linux Runtime|Steamworks Common|SteamVR|Steam Audio|Steam Controller|"
-                       r"Steamworks SDK|Proton EasyAntiCheat|Proton BattlEye)", re.I)
+                       r"Steamworks SDK|Proton EasyAntiCheat|Proton BattlEye|FEX$|Lepton \d|"
+                       r"Contractors Showdown)", re.I)   # a VR game Steam doesn't mark as VR only
 
 _cmdlines = None
 
@@ -700,6 +733,89 @@ def mod_off(game):
     log("%s: mod taken out (its settings kept for next time)" % game.name)
 
 
+# ------------------------------------------------------------------------------- a game with 16:9 written into it
+# Some games make their own black sides: their code works the picture's size out as 16:9, whatever the screen is. The
+# game book's "code_change" says which few bytes of the game's program file to look for and what to put there. Nothing
+# is copied aside: the note keeps the bytes that were there and what the file looked like after, so 16:9 puts the same
+# bytes back, and a file Steam has replaced since (an update) is never touched with an old note.
+def sha(data):
+    import hashlib
+    return hashlib.sha256(data).hexdigest()
+
+
+def code_file(game):
+    import glob
+    found = glob.glob(os.path.join(glob.escape(game.inst["game"]), game.e["code_change"]["file"]))
+    return found[0] if len(found) == 1 else None
+
+
+def code_plain(game, path):
+    """The file's bytes with Fratio's own change taken back out, and whether it had one."""
+    with open(path, "rb") as f:
+        data = f.read()
+    note = load_json(os.path.join(game.st, "code_change.json"), {})
+    if note.get("after") != sha(data):
+        return data, False
+    at, was = note["at"], bytes.fromhex(note["was"])
+    return data[:at] + was + data[at + len(was):], True
+
+
+def code_bytes(template, was, w, h):
+    """The new bytes: hex, @5 for the old byte number 5, {wide} for how much wider than 16:9 the shape is (a float)."""
+    import struct
+    out = b""
+    for t in template.split():
+        if t == "{wide}":
+            out += struct.pack("<f", int(w) / int(h) / (16 / 9))
+        elif t.startswith("@"):
+            out += was[int(t[1:]):int(t[1:]) + 1]
+        else:
+            out += bytes.fromhex(t)
+    if len(out) != len(was):
+        raise RuntimeError("The game book's code change doesn't fit.")
+    return out
+
+
+def write_bytes(path, data):
+    tmp = path + ".wide-new"
+    with open(tmp, "wb") as f:
+        f.write(data)
+    shutil.copymode(path, tmp)
+    os.replace(tmp, path)
+
+
+def code_on(game, w, h):
+    """Returns what it did, or raises if this version of the game doesn't have the code the book expects, once."""
+    spec = game.e["code_change"]
+    path = code_file(game)
+    data = code_plain(game, path)[0] if path else b""
+    rx = b"".join(b"." if t == "??" else re.escape(bytes.fromhex(t)) for t in spec["find"].split())
+    hits = list(re.finditer(rx, data, re.S))
+    if len(hits) != 1:
+        raise RuntimeError("This version of %s isn't one the wide fix knows." % game.name)
+    at, was = hits[0].start(), hits[0].group()
+    new = data[:at] + code_bytes(spec["replace"], was, w, h) + data[at + len(was):]
+    with open(path, "rb") as f:
+        same = f.read() == new
+    if not same:
+        # The note first: if this is cut off before the file changes, the note doesn't match it and is ignored.
+        os.makedirs(game.st, exist_ok=True)
+        save_json(os.path.join(game.st, "code_change.json"), {"at": at, "was": was.hex(), "after": sha(new)})
+        write_bytes(path, new)
+    return "%s at %d %s for %sx%s" % (os.path.basename(path), at, "already changed" if same else "changed", w, h)
+
+
+def code_off(game):
+    path, note = code_file(game), os.path.join(game.st, "code_change.json")
+    if path:
+        data, ours_in = code_plain(game, path)
+        if ours_in:
+            write_bytes(path, data)
+        log("%s: %s %s" % (game.name, os.path.basename(path), "put back" if ours_in else "has no change of Fratio's"))
+    if os.path.isfile(note):
+        os.remove(note)
+
+
 # ------------------------------------------------------------------- downloaded fixes (AnyAspectRatio catalog)
 FIX_CACHE = os.path.join(DATA, "cache")
 
@@ -956,6 +1072,8 @@ def set_shape(game, shape, steam, now=None):
             fix_off(game)
         elif game.method == "launcher":
             swap_off(game)
+        if game.e.get("code_change"):
+            code_off(game)
         saved = load_json(sett_file, {})
         for r in game.rules():
             path = expand(r["file"], game.ctx())
@@ -1003,6 +1121,8 @@ def set_shape(game, shape, steam, now=None):
         fix_on(game, w, h)
     elif game.method == "launcher" and cur == NORMAL:
         swap_on(game)
+    if game.e.get("code_change"):
+        log("%s: %s" % (game.name, code_on(game, w, h)))
     for r in game.rules():
         path = expand(r["file"], game.ctx())
         want = {k: expand(t, {"w": w, "h": h}) for k, t in rule_keys(r).items()}
@@ -1020,6 +1140,52 @@ def set_shape(game, shape, steam, now=None):
     return "%s is set to %s. Start it from your library to play it at %s.%s" % (game.name, shape, shape, extra)
 
 
+# --------------------------------------------------------------------------------------- games that don't start
+# Some games crash as they start in the version Steam picks on the Frame. The game book's "launch_fixes" says which
+# compatibility tool gets them going. Only done when someone presses Fix launch: Steam downloads the game's other
+# version, which can keep its saves somewhere else. It has nothing to do with the shape, so 16:9 and Fratio's switch
+# leave it alone, and Undo fix puts back what was picked before.
+def launch_fixes():
+    book = load_json(env("GAMES", os.path.join(HERE, "games.json")), {})
+    return {int(f["appid"]): f for f in book.get("launch_fixes", [])}
+
+
+def launch_fix_state(g, fix, tools):
+    """needed; fixed (Fratio did it, so it can undo it); or own (the person picked a Proton themselves)."""
+    tool = tools.get(g.id, "")
+    if tool == fix["tool"] and os.path.isfile(os.path.join(g.st, "launch_orig.json")):
+        return "fixed"
+    return "own" if tool == fix["tool"] or tool.lower().startswith("proton") else "needed"
+
+
+def fix_launch(g, on, steam):
+    fix = launch_fixes().get(g.id)
+    if not fix:
+        raise RuntimeError("Fratio has no launch fix for %s." % g.name)
+    if running(g.inst):
+        raise RuntimeError("%s is running. Close it first (Steam button, then Exit game), then try again." % g.name)
+    state, note = launch_fix_state(g, fix, steam.tools()), os.path.join(g.st, "launch_orig.json")
+    if on:
+        if state != "needed":
+            return "%s already runs through Proton." % g.name
+        before = steam.tools().get(g.id, "")
+        os.makedirs(g.st, exist_ok=True)
+        save_json(note, {"tool": before})
+        if not steam.set_tool(g.id, fix["tool"]):
+            raise RuntimeError("Steam didn't take the change for %s. Try again in a moment." % g.name)
+        log("%s: launch fix on, compatibility tool %r -> %r" % (g.name, before, fix["tool"]))
+        return ("%s now uses its Windows version through Proton. Steam downloads it first; then start the game from "
+                "your library. Saves from the other version may not show up in it." % g.name)
+    if state != "fixed":
+        raise RuntimeError("Fratio didn't change how %s starts, so there's nothing to undo." % g.name)
+    before = load_json(note, {}).get("tool", "")
+    if not steam.set_tool(g.id, before):
+        raise RuntimeError("Steam didn't take the change for %s. Try again in a moment." % g.name)
+    os.remove(note)
+    log("%s: launch fix undone, compatibility tool back to %r" % (g.name, before))
+    return "%s starts the way it did before the fix. Steam downloads that version again." % g.name
+
+
 # ------------------------------------------------------------------------------------------- as a game starts
 def at_start(appid, size):
     """fratio-run.sh calls this right before a game in the book starts: "launch <appid> <WxH>".
@@ -1027,6 +1193,7 @@ def at_start(appid, size):
       their own, so writing them only when a shape is picked isn't enough.
     - "fills_wide" leaves a note for the fratio program: this game really draws wide, so 16:9 videos and menus with
       black sides don't mean it can't.
+    - "code_change" is written again, and only a game that has it counts as filling the shape.
     Doesn't ask Steam anything or wait for Fratio's lock: a game is waiting for it."""
     m = re.fullmatch(r"([1-9]\d*)x([1-9]\d*)", size)
     if not m:
@@ -1036,9 +1203,22 @@ def at_start(appid, size):
     if not entry:
         return
     g = Game(entry, book.get("shapes", DEFAULT_SHAPES))
-    if entry.get("fills_wide"):
-        os.makedirs(os.path.join(DATA, "fills_wide"), exist_ok=True)
-        open(os.path.join(DATA, "fills_wide", str(appid)), "w").close()
+    fills = entry.get("fills_wide")
+    if entry.get("code_change"):   # again at each start: a game update undoes it
+        fills = False
+        try:
+            if g.inst:
+                print("code change: %s" % code_on(g, m.group(1), m.group(2)))
+                fills = True
+        except (RuntimeError, OSError) as e:
+            print("code change: not changed (%s)" % e)
+            log("%s starts: stays 16:9 inside (%s)" % (g.name, e))
+    marker = os.path.join(DATA, "fills_wide", str(appid))
+    if fills:
+        os.makedirs(os.path.dirname(marker), exist_ok=True)
+        open(marker, "w").close()
+    elif os.path.exists(marker):
+        os.remove(marker)
     if not g.inst:
         return
     for r in g.rules():
@@ -1116,7 +1296,7 @@ def settings():
     # Games with their own pick, which the every-game shape leaves alone. Settings from before the every-game shape:
     # every game set to a shape then counts as its own pick, so nothing set up by hand is undone.
     s.setdefault("own", sorted(k for k, v in s["choices"].items() if v != NORMAL))
-    s.setdefault("by_default", [])  # games whose shape now came from the every-game shape
+    s.setdefault("by_default", [])  # games that follow the every-game shape since it was last pressed
     return s
 
 
@@ -1126,9 +1306,16 @@ def follows(g, s):
 
 def default_for(g, s):
     """The shape the every-game setting gives this game: the setting itself where there's reason to think the game
-    can do it (tested, or untested with evidence), normal 16:9 where not."""
+    can do it (tested, or untested with evidence), normal 16:9 where not (Celeste and OneShot, say, need a mod for 21:9)."""
     d = s["default"]
-    return d if d == NORMAL or g.size_state(d) in ("works", "untested") else NORMAL
+    return d if g.size_state(d) in ("works", "untested") else NORMAL
+
+
+def waiting_for(g, s, cur):
+    """Does this game still have to get the every-game shape? (It was running then, or it's new.)"""
+    if not s["master"] or not follows(g, s) or cur in ("?", default_for(g, s)):
+        return False
+    return cur == NORMAL or str(g.id) in s["by_default"]
 
 
 STEAM_CACHE = os.path.join(DATA, "steam_cache.json")
@@ -1164,14 +1351,16 @@ def status(games, steam, s):
         emit("error", "Steam isn't answering (%s). Is Steam running?" % e)
         now = {g.id: {"opts": None, "res": None} for g in games}
     shapes = list(games[0].shapes) if games else [NORMAL]
-    can = sum(1 for g in games if s["default"] != NORMAL and default_for(g, s) == s["default"])
-    emit("default", s["default"], can)
+    curs = {g.id: current_shape(g, now.get(g.id, {"opts": None})) for g in games}
+    emit("default", s["default"], sum(1 for c in curs.values() if c == s["default"]), len(games),
+         sum(1 for g in games if waiting_for(g, s, curs[g.id]) and not g.ready(NORMAL)))
     send_outbox()   # reports that couldn't go yet, every 15 minutes at most
     comm = community().get("games", {})
     mine = my_reports()
+    fixes = launch_fixes()
+    tools = steam.tools() if fixes else {}
     for g in sorted(games, key=lambda g: g.name.lower()):
-        n = now.get(g.id, {"opts": None})
-        cur = current_shape(g, n)
+        cur = curs[g.id]
         run = running(g.inst)
         why = g.ready(cur)
         choice = s["choices"].get(str(g.id), cur if cur != "?" else NORMAL)
@@ -1179,7 +1368,8 @@ def status(games, steam, s):
         if why:
             text = why
         elif run:
-            text = "Running now. Close it to change its shape."
+            text = ("Running now. It gets %s once it's closed." % default_for(g, s) if waiting_for(g, s, cur)
+                    else "Running now. Close it to change its shape.")
         elif cur == "?":
             text = "Steam didn't say how it's set."
         elif cur == NORMAL:
@@ -1190,12 +1380,19 @@ def status(games, steam, s):
                 text += " (%s not tried on this game yet.)" % cur
             elif g.size_state(cur) == "try":
                 text += " (Nothing known about %s here: if it can't, the screen stays 16:9.)" % cur
-        if s["default"] != NORMAL and follows(g, s) and not why:
-            text += " Follows Every game."
-        if not s["master"] and not why:
+        if s["default"] != NORMAL and cur == NORMAL and follows(g, s) and not why and not run:
+            if default_for(g, s) == NORMAL:
+                text = ("Can't do %s yet, so it stays 16:9. " if g.size_state(s["default"]) == "no" else
+                        "Every game leaves it at 16:9: not known to do %s. Pick it here to try. ") % s["default"] + note
+        fix = launch_fix_state(g, fixes[g.id], tools) if g.id in fixes else None
+        if fix == "needed" and not run:
+            text = fixes[g.id]["note"]
+        elif not s["master"] and not why:
             text = "Fratio is off: plays at normal 16:9. Picked shape: %s." % choice
         emit("game", g.id, g.name, 1, int(run), 0 if why else 1, cur, choice, text.strip(),
              g.e.get("credits", ""))
+        if fix:
+            emit("launchfix", g.id, fix)
         for sh in shapes:
             emit("size", g.id, sh, g.size_state(sh))
         for sh, c in comm.get(str(g.id), {}).items():
@@ -1218,42 +1415,69 @@ def status(games, steam, s):
             emit("ask", k, byid[k].name, cur if cur != "?" else NORMAL, round(v["minutes"]))
 
 
-def apply_default(games, steam, s, quiet=False):
-    """Give every game that follows the every-game setting its shape. Running games are skipped (they get it the
-    next time this runs: the tab runs it when it opens and every few minutes). Returns (changed, skipped names)."""
+def apply_default(games, steam, s, press=False):
+    """Give the games the every-game shape. press: it was just picked, so every game that can do it gets it, the ones
+    picked by hand too (one that can't keeps what was picked for it). Otherwise only the games still waiting for it:
+    installed since, or running then (the tab runs this when it opens, when a game ends and every few minutes).
+    Returns (changed, names still running, names that didn't work)."""
     if not s["master"]:
-        return 0, []
+        return 0, [], []
+    if press:
+        s["own"] = sorted(k for k in s["own"] if any(str(g.id) == k and default_for(g, s) != s["default"] for g in games))
+        s["by_default"] = sorted(str(g.id) for g in games if follows(g, s))
+        save_json(SETTINGS, s)   # first, so a stop halfway leaves the rest waiting
     todo = [g for g in games if follows(g, s) and not g.ready(NORMAL)]
     now = steam_now(steam, todo, fresh=True) if todo else {}
-    changed, skipped = 0, []
+    changed, busy, failed = 0, [], []
     for g in todo:
         n = now.get(g.id, {"opts": None})
         cur, want = current_shape(g, n), default_for(g, s)
-        if cur == "?" or cur == want:
+        if cur == "?":
+            failed.append(g.name)
             continue
-        if cur != NORMAL and str(g.id) not in s["by_default"]:
+        if cur == want:
+            continue
+        if not waiting_for(g, s, cur):
             # Given a shape some other way (by hand, before the every-game shape): that's its own pick.
             s["own"] = sorted(set(s["own"]) | {str(g.id)})
             continue
         if running(g.inst):
-            skipped.append(g.name)
+            busy.append(g.name)
             continue
         try:
             set_shape(g, want, steam, n)
             s["choices"][str(g.id)] = want
-            bd = set(s["by_default"])
-            bd.add(str(g.id)) if want != NORMAL else bd.discard(str(g.id))
-            s["by_default"] = sorted(bd)
+            s["by_default"] = sorted(set(s["by_default"]) | {str(g.id)})
             changed += 1
-        except RuntimeError as e:
+        except Exception as e:   # one game's trouble (its files, a download) mustn't stop the others
             log("%s: every-game shape not set (%s)" % (g.name, e))
-            skipped.append(g.name)
-    if changed:
+            failed.append(g.name)
+    if changed or failed:
         forget_steam_cache()
-    if changed or not quiet:
-        log("every game %s: %d changed%s" % (s["default"], changed,
-                                             ", not now: " + ", ".join(skipped) if skipped else ""))
-    return changed, skipped
+    if changed or press:
+        log("every game %s: %d changed%s%s" % (s["default"], changed, ", running: " + ", ".join(busy) if busy else "",
+                                               ", not done: " + ", ".join(failed) if failed else ""))
+    return changed, busy, failed
+
+
+def every_text(games, steam, s, changed, busy, failed):
+    """What pressing Every game did, from what Steam says now."""
+    def some(names):
+        return ", ".join(names) if len(names) < 4 else "%s and %d more" % (", ".join(names[:2]), len(names) - 2)
+    d = s["default"]
+    now = steam_now(steam, games)
+    there = {g.id for g in games if current_shape(g, now.get(g.id, {"opts": None})) == d}
+    at = len(there)
+    text = "All %d of your games" % at if at == len(games) else "%d of your %d games" % (at, len(games))
+    text += (" are " if changed or busy or failed else " were already ") + ("normal 16:9." if d == NORMAL else "set to %s." % d)
+    cant = sum(1 for g in games if g.id not in there and (default_for(g, s) != d or g.ready(NORMAL)))
+    if cant:
+        text += " %d %sn't known to support it." % (cant, "is" if cant == 1 else "are")
+    if busy:
+        text += " %s will get it after closing." % some(busy)
+    if failed:
+        text += " It didn't work for %s: Fratio will try again." % some(failed)
+    return text
 
 
 # ---------------------------------------------------------------------------------------------- community reports
@@ -1263,7 +1487,7 @@ def apply_default(games, steam, s, quiet=False):
 # can't go yet (the Frame offline, the board busy) waits in data/outbox/ and goes at the next try (status tries every
 # 15 minutes at most). community.json's "games" is everyone's reports added up, shown on each game's card; "url" is
 # where Fratio fetches a newer one (once a day, and soon after this Frame sends a report).
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 REPORT_DIR = os.path.join(DATA, "reports")
 OUTBOX = os.path.join(DATA, "outbox")   # reports not sent yet
 ANSWERS = {
@@ -1593,10 +1817,17 @@ def main(argv):
             own = set(s["own"])
             if argv[3] == default_for(g, s):
                 own.discard(str(g.id))   # the same as the every-game shape: it follows that again
+                s["by_default"] = sorted(set(s["by_default"]) | {str(g.id)})
             else:
                 own.add(str(g.id))
             s["own"] = sorted(own)
             save_json(SETTINGS, s)
+        elif cmd == "launchfix" and len(argv) >= 4 and argv[3] in ("on", "off"):
+            g = next((g for g in games if g.id == int(argv[2])), None)
+            if not g:
+                raise RuntimeError("Fratio doesn't know game %s (is it installed here?)." % argv[2])
+            log("asked: %s, launch fix %s" % (g.name, argv[3]))
+            emit("msg", fix_launch(g, argv[3] == "on", steam))
         elif cmd == "default" and len(argv) >= 3:
             if argv[2] not in shapes:
                 raise RuntimeError("Unknown shape %s." % argv[2])
@@ -1605,26 +1836,16 @@ def main(argv):
             log("asked: every game -> %s" % argv[2])
             s["default"] = argv[2]
             save_json(SETTINGS, s)
-            changed, skipped = apply_default(games, steam, s)
+            did = apply_default(games, steam, s, press=True)
             save_json(SETTINGS, s)
-            if argv[2] == NORMAL:
-                text = "Every game is back to normal 16:9 (games with their own pick keep it)."
-            else:
-                can = sum(1 for g in games if follows(g, s) and default_for(g, s) == argv[2])
-                text = ("%s for every game that can do it: %d of your games. The others stay 16:9 until you pick for "
-                        "them." % (argv[2], can))
-            if skipped:
-                text += " Not changed yet (running): %s; they get it when they close." % ", ".join(skipped)
-            emit("msg", text)
+            emit("msg", every_text(games, steam, s, *did))
         elif cmd == "sync":
-            # Quiet: newly installed games get the every-game shape. Prints nothing unless something changed.
-            changed, skipped = apply_default(games, steam, s, quiet=True)
-            if changed:
-                save_json(SETTINGS, s)
-                emit("msg", "%d new game%s got the every-game shape %s." % (changed, "" if changed == 1 else "s",
-                                                                             s["default"]))
-            print("\n".join(out_lines))
-            return 0
+            # Quiet: the games still waiting get the every-game shape. Prints nothing unless something changed.
+            changed = apply_default(games, steam, s)[0]
+            if not changed:
+                return 0
+            save_json(SETTINGS, s)
+            emit("msg", "%d more game%s got the Every game shape, %s." % (changed, "" if changed == 1 else "s", s["default"]))
         elif cmd == "master" and len(argv) >= 3 and argv[2] in ("on", "off"):
             on = argv[2] == "on"
             log("asked: Fratio %s" % argv[2])
@@ -1646,11 +1867,13 @@ def main(argv):
                 try:
                     set_shape(g, want, steam, now[g.id])
                     done += 1
-                except RuntimeError as e:
+                except Exception as e:   # one game's trouble mustn't stop the others
                     log("%s: skipped (%s)" % (g.name, e))
                     skipped.append(g.name)
             forget_steam_cache()
             s["master"] = on
+            if on:
+                s["by_default"] = sorted(set(s["by_default"]) | {str(g.id) for g in games if follows(g, s)})
             save_json(SETTINGS, s)
             text = ("Fratio is on: your picked shapes are back." if on
                     else "Fratio is off: every game plays normal 16:9 again.")

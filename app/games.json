@@ -7,6 +7,15 @@
     "21:9": "1720x720",
     "32:9": "2560x720"
   },
+  "launch_fixes": [
+    {
+      "appid": 1055540,
+      "name": "A Short Hike",
+      "tool": "proton_11",
+      "note": "Often crashes as it starts here. Fix launch switches it to its Windows version.",
+      "tested": "2026-12-27, Steam Frame: the Linux version Steam picks crashed in 4 of 13 test starts and 5 of 5 by hand; the Windows version through Proton 11 reached the title in 19 of 20, then ran 7 minutes on the island"
+    }
+  ],
   "games": [
     {
       "appid": 367520,
@@ -301,6 +310,27 @@
         }
       ],
       "credits": "Built-in support by The Game Bakers."
+    },
+    {
+      "appid": 1055540,
+      "name": "A Short Hike",
+      "method": "builtin",
+      "sizes": {
+        "16:10": "untested",
+        "21:9": "untested",
+        "32:9": "works"
+      },
+      "tested": {
+        "32:9": "2026-12-30, Steam Frame, Windows build: the picture fills the shape, menus look good"
+      },
+      "note": "Fratio changes a few bytes of the game so it draws wide. Menus stay 16:9 in the middle.",
+      "code_change": {
+        "about": "PixelFilterAdjuster.SetPixelWidth(w) makes the picture w by w * 9 / 16. Changed to w * {wide} by w * 0.5625: as many lines as before, only wider.",
+        "file": "*_Data/Managed/Assembly-CSharp.dll",
+        "find": "02 03 03 6b 22 00 00 10 41 5a 22 00 00 80 41 5b 28 ?? ?? ?? 0a 28 ?? ?? ?? 06 2a",
+        "replace": "00 00 02 03 6b 22 {wide} 5a 69 03 6b 22 00 00 10 3f 5a 69 28 @22 @23 @24 @25 2a"
+      },
+      "credits": "Where to change it was found by Basost on the game's Steam forum."
     },
     {
       "appid": 1227690,

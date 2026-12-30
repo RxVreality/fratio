@@ -119,6 +119,49 @@ check "master on: both wide again" "[ \"\$(steamval 1001 res)\" = 2560x720 ] && 
 $A set 1001 16:9 >/dev/null; $A set 1002 16:9 >/dev/null
 check "and back: as found" "tree | cmp -s - $T/found.tree && samesteam"
 
+echo "--- a game that holds its picture at 16:9 itself (code_change, the book's own A Short Hike entry)"
+man 1055540 "A Short Hike"; G4="$S/steamapps/common/A Short Hike"; M="$G4/AShortHike_Data/Managed"; mkdir -p "$M"
+D="$M/Assembly-CSharp.dll"
+# The bytes around the change are the real game's (build 20289045); the last sum is its other 9 / 16, never to be touched.
+OLD=0203036b22000010415a22000080415b283a05000a28810800062a; REST=66027b011900046b22000010415a22000080415b283a05000a2a
+make_dll() { $PY -c "import sys; open(sys.argv[1],'wb').write(b'x' * 20 + b'\x6e' + bytes.fromhex('$OLD$REST') + sys.argv[2].encode())" "$D" "$1"; }
+wide() { $PY -c "
+import struct, sys
+d = open(sys.argv[1], 'rb').read(); c = d[21:48]
+rest = d[:21] == b'x' * 20 + b'\x6e' and d[48:] == bytes.fromhex('$REST') + sys.argv[2].encode()
+code = c[:6] + c[10:] == bytes.fromhex('000002036b22' + '5a69036b220000103f5a6928810800062a')
+print(round(struct.unpack('<f', c[6:10])[0], 4), code and rest)" "$D" "$1"; }
+$PY - "$T/games.json" "$APPDIR/games.json" "$T/steam.json" "$T/steam.found.json" <<'EOF'
+import json, sys
+t, book, st, found = sys.argv[1:5]
+d = json.load(open(t)); d["games"].append(next(g for g in json.load(open(book, encoding="utf-8"))["games"] if g["appid"] == 1055540))
+json.dump(d, open(t, "w"))
+for f in (st, found):
+    d = json.load(open(f)); d["1055540"] = {"res": "Default", "opts": ""}; json.dump(d, open(f, "w"))
+EOF
+make_dll v1; tree > "$T/found.tree"
+$A set 1055540 32:9 | grep -E '^(msg|error)'
+check "32:9: twice as wide, everything else the same" "[ \"\$(wide v1)\" = '2.0 True' ]"
+$A set 1055540 21:9 >/dev/null
+check "21:9: 1.34 times as wide (1720x720)" "[ \"\$(wide v1)\" = '1.3438 True' ] && [ \"\$(steamval 1055540 res)\" = 1720x720 ]"
+$A set 1055540 16:10 >/dev/null
+check "16:10: 0.9 times as wide" "[ \"\$(wide v1)\" = '0.9 True' ]"
+$A launch 1055540 2560x720
+check "a start at another size sets it, marked as filling the shape" "[ \"\$(wide v1)\" = '2.0 True' ] && [ -f $T/data/fills_wide/1055540 ]"
+$A launch 1055540 2560x720 | grep -q already && ok "the next start changes nothing" || bad "the next start changes nothing"
+$A set 1055540 16:9 | grep -E '^(msg|error)'
+check "16:9: files and Steam as found" "tree | cmp -s - $T/found.tree && samesteam"
+$A set 1055540 32:9 >/dev/null; make_dll update2; $A launch 1055540 2560x720 >/dev/null
+check "after a game update the next start changes it again" "[ \"\$(wide update2)\" = '2.0 True' ]"
+make_dll update3; tree > "$T/found.tree"; $A set 1055540 16:9 >/dev/null
+check "16:9 after an update Fratio hasn't touched: the new file is left alone" "tree | cmp -s - $T/found.tree && samesteam"
+$A set 1055540 32:9 >/dev/null; printf 'another version, no such number' > "$D"; tree > "$T/found.tree"
+$A launch 1055540 2560x720
+check "a version it doesn't know: file left alone, not marked as filling" "tree | cmp -s - $T/found.tree && [ ! -e $T/data/fills_wide/1055540 ]"
+$A set 1055540 16:9 >/dev/null
+$A set 1055540 32:9 | grep -q "isn't one the wide fix knows" && ok "and picking a shape says so" || bad "and picking a shape says so"
+check "nothing changed" "tree | cmp -s - $T/found.tree && samesteam"
+
 echo "--- a fix that doesn't match its checksum is refused"
 rm -rf "$T/data/cache"; printf 'tampered' >> "$Z/$HA.zip"
 $A set 1001 32:9 | grep -q "didn't match its checksum" && ok "bad checksum refused" || bad "bad checksum refused"

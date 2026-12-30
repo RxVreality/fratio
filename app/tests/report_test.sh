@@ -57,9 +57,18 @@ click 1470 334     # How it ran: Slideshow (potato), the last of the four
 click 700 410      # Opened at the wrong size
 click 1100 410     # Had to set the size in the game
 click 700 554      # Yes, first time
-echo "it's \$HOME and \"quotes\" 21:9" > "$FAKE_STEAMVR/type"
+touch "$FAKE_STEAMVR/buffered"   # a keyboard that keeps the letters until its own Done
+echo "it's \$HOME" > "$FAKE_STEAMVR/type"
 click 1100 782     # A note
 check "the note asks for SteamVR's keyboard" "grep -q ShowKeyboardForOverlay $FAKE_STEAMVR/log"
+rm "$FAKE_STEAMVR/buffered"      # and the usual one, which sends each letter
+printf ' and "quotez\bs" 21:9\n' > "$FAKE_STEAMVR/type"
+click 1100 782     # The note again: more of it
+check "  again: it carries on from what was typed" "grep -qF \"ShowKeyboardForOverlay it's \\\$HOME\" $FAKE_STEAMVR/log"
+shot report-typing
+check "  the keyboard stays up while typing" "! grep -q HideKeyboard $FAKE_STEAMVR/log"
+click 1530 521     # Done
+check "  Done puts it away" "grep -q HideKeyboard $FAKE_STEAMVR/log"
 shot report-filled
 click 1310 905     # Send report
 wait_for "the report reaches the board" 10 "[ -s $T/board/got.jsonl ]"

@@ -4,14 +4,14 @@
 #   old/   this same build, calling itself an older version
 #   new/   the release files as they are, with the answer GitHub would give about them
 #   try.sh installs old/ and lays out new/ for the Update button (see app/update.py). Nothing is downloaded.
-#   sh tools/make-update-test.sh 0.7.0
+#   sh tools/make-update-test.sh 0.8.0
 set -eu
-V=${1:?version, like 0.7.0}
+V=${1:?version, like 0.8.0}
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 TAR=Fratio-$V-linux-arm64.tar.gz
 [ -f "build/release/$TAR" ] || { echo "build/release/$TAR isn't there: run tools/make-release.sh $V first" >&2; exit 1; }
-# The version before it, written with as many letters (0.7.0: 0.6.9), so it can be swapped inside the built program.
+# The version before it, written with as many letters (0.8.0: 0.7.9), so it can be swapped inside the built program.
 OLD=$(python3 -I -c "
 import sys
 v = sys.argv[1]; d = str(int(v.replace('.', '')) - 1).zfill(len(v.replace('.', '')))

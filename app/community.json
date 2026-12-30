@@ -1,7 +1,65 @@
 {
  "about": "Everyone's Fratio reports added up, per game and shape: each Frame's newest report counts once. The community board makes this live; app/tools/build_community.py makes the same from the board's open data. report: where the Report button sends a report (the board; no account needed) and the board's page. url: where Fratio fetches a newer copy of this file once a day. board/deploy.sh fills in the addresses.",
- "built": "2026-12-21T12:56:34Z",
+ "built": "2026-12-30T12:48:42Z",
  "games": {
+  "1055540": {
+   "16:9": {
+    "controls": {},
+    "hud": {},
+    "issues": {},
+    "opened": {},
+    "picture": {
+     "nostart": 1
+    },
+    "ran": {
+     "unplayable": 1
+    },
+    "reports": 1
+   },
+   "32:9": {
+    "controls": {
+     "yes": 1
+    },
+    "hud": {
+     "fine": 1
+    },
+    "issues": {
+     "menus": 1,
+     "wrongsize": 1
+    },
+    "opened": {
+     "before": 1
+    },
+    "picture": {
+     "bars": 1
+    },
+    "ran": {
+     "smooth": 1
+    },
+    "reports": 1
+   }
+  },
+  "1227690": {
+   "32:9": {
+    "controls": {
+     "yes": 1
+    },
+    "hud": {
+     "fine": 1
+    },
+    "issues": {},
+    "opened": {
+     "before": 1
+    },
+    "picture": {
+     "right": 1
+    },
+    "ran": {
+     "ok": 1
+    },
+    "reports": 1
+   }
+  },
   "1588550": {
    "16:9": {
     "controls": {
@@ -9,6 +67,10 @@
     },
     "hud": {
      "fine": 1
+    },
+    "issues": {},
+    "opened": {
+     "before": 1
     },
     "picture": {
      "right": 1
@@ -25,8 +87,48 @@
     "hud": {
      "fine": 1
     },
+    "issues": {},
+    "opened": {},
     "picture": {
-     "cut": 1
+     "right": 1
+    },
+    "ran": {
+     "ok": 1
+    },
+    "reports": 1
+   }
+  },
+  "361420": {
+   "21:9": {
+    "controls": {
+     "yes": 1
+    },
+    "hud": {
+     "fine": 1
+    },
+    "issues": {},
+    "opened": {},
+    "picture": {
+     "right": 1
+    },
+    "ran": {
+     "ok": 1
+    },
+    "reports": 1
+   }
+  },
+  "367520": {
+   "21:9": {
+    "controls": {
+     "yes": 1
+    },
+    "hud": {
+     "fine": 1
+    },
+    "issues": {},
+    "opened": {},
+    "picture": {
+     "right": 1
     },
     "ran": {
      "smooth": 1
@@ -42,6 +144,8 @@
     "hud": {
      "fine": 1
     },
+    "issues": {},
+    "opened": {},
     "picture": {
      "right": 1
     },
@@ -59,6 +163,27 @@
     "hud": {
      "fine": 1
     },
+    "issues": {},
+    "opened": {},
+    "picture": {
+     "right": 1
+    },
+    "ran": {
+     "smooth": 1
+    },
+    "reports": 1
+   }
+  },
+  "945360": {
+   "32:9": {
+    "controls": {
+     "yes": 1
+    },
+    "hud": {
+     "fine": 1
+    },
+    "issues": {},
+    "opened": {},
     "picture": {
      "right": 1
     },
@@ -70,9 +195,14 @@
   }
  },
  "names": {
+  "1055540": "A Short Hike",
+  "1227690": "Severed Steel",
   "1588550": "Cairn",
+  "361420": "ASTRONEER",
+  "367520": "Hollow Knight",
   "409710": "BioShock: Legacy Edition",
-  "8870": "BioShock Infinite: Legacy Edition"
+  "8870": "BioShock Infinite: Legacy Edition",
+  "945360": "Among Us"
  },
  "report": {
   "kind": "board",

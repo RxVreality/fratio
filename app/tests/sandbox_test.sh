@@ -26,6 +26,10 @@ EOF
 man() { printf '"AppState"\n{\n\t"appid"\t\t"%s"\n\t"name"\t\t"%s"\n\t"installdir"\t\t"%s"\n}\n' "$2" "$3" "$3" > "$1/steamapps/appmanifest_$2.acf"; mkdir -p "$1/steamapps/common/$3"; }
 man "$SD" 367520 "Hollow Knight"; man "$S" 1145360 Hades; man "$SD" 632360 "Risk of Rain 2 sandbox"; man "$S" 8870 "BioShock Infinite"
 
+# A Short Hike's program file, for the launch fix's test: the game's own code that Fratio changes (code_change).
+mkdir -p "$SD/steamapps/common/A Short Hike/AShortHike_Data/Managed"
+$PY -c "import sys; open(sys.argv[1], 'wb').write(bytes.fromhex('6e0203036b22000010415a22000080415b283a05000a28810800062a'))" "$SD/steamapps/common/A Short Hike/AShortHike_Data/Managed/Assembly-CSharp.dll"
+
 # Hollow Knight: Proton build, mod in place, settings at 2560x720, notes from hollow-knight/install.sh
 HK="$SD/steamapps/common/Hollow Knight"; echo exe > "$HK/hollow_knight.exe"
 tar -xzf "$APPDIR/mods/hollow-knight/hk_proton.tar.gz" -C "$HK"
@@ -265,7 +269,7 @@ check "master on: Balatro 32:9 again" "[ \"\$(steamval 2379780 res)\" = 2560x720
 $A set 2379780 16:9 | grep -E '^(msg|error)'
 check "16:9: Balatro exactly as found" "[ \"\$(steamval 2379780 res)\" = Default ] && [ \"\$(steamval 2379780 opts)\" = 'MANGOHUD=1 %command%' ]"
 
-echo "--- Every game: one shape for every game with reason to think it can do it"
+echo "--- Every game: one shape for every game that can do it, the ones picked by hand too"
 mkdir -p "$S/steamapps/common/Proton 11.0"; printf '"AppState"\n{\n\t"appid"\t\t"2805730"\n\t"name"\t\t"Proton 11.0"\n\t"installdir"\t\t"Proton 11.0"\n}\n' > "$S/steamapps/appmanifest_2805730.acf"
 $A status > "$T/st3.txt"
 check "Steam's own tools aren't listed" "! grep -q \"\$(printf 'game\t2805730\t')\" $T/st3.txt"
@@ -278,24 +282,35 @@ check "a game Steam says is VR only isn't listed" "! $A status | grep -q \"\$(pr
 $A default 16:10 | grep -E '^(msg|error)'
 check "Balatro and Shuggy at 16:10" "[ \"\$(steamval 2379780 res)\" = 1280x800 ] && [ \"\$(steamval 211440 res)\" = 1280x800 ] && steamval 211440 opts | grep -q 'FRATIO=1280x800'"
 check "BioShock (back to normal above) follows it: 16:10" "[ \"\$(steamval 8870 res)\" = 1280x800 ]"
-check "Hollow Knight, set by hand before, keeps 32:9" "[ \"\$(steamval 367520 res)\" = 2560x720 ]"
-check "Hades, set by hand above, keeps 32:9" "[ \"\$(steamval 1145360 res)\" = 2560x720 ]"
+check "Hollow Knight and Hades, set to 32:9 by hand: 16:10 too, with their saved sizes" "[ \"\$(steamval 367520 res)\" = 1280x800 ] && [ \"\$(steamval 1145360 res)\" = 1280x800 ] && grep -q 'WindowHeight = 800' '$HP/Profile1.sjson'"
 check "status says the every-game shape" "$A status | grep -q \"\$(printf 'default\t16:10\t')\""
 $A default 32:9 | grep -E '^(msg|error)'
 check "32:9: Balatro (PCGamingWiki: ultrawide) 2560x720" "[ \"\$(steamval 2379780 res)\" = 2560x720 ]"
 check "32:9: Shuggy (no ultrawide) back to exactly as found: its own 1280x800, no launch options" "[ \"\$(steamval 211440 res)\" = 1280x800 ] && [ -z \"\$(steamval 211440 opts)\" ] && [ \"\$(field 211440 7)\" = 16:9 ]"
-$A set 2379780 16:10 >/dev/null
 $A default 21:9 | grep -E '^(msg|error)'
-check "a game's own pick isn't touched by Every game" "[ \"\$(steamval 2379780 res)\" = 1280x800 ]"
+$A set 2379780 16:10 >/dev/null
 echo "--- a game installed later gets the every-game shape at the next sync"
 man "$S" 4242420 "New Unity Game"; touch "$S/steamapps/common/New Unity Game/UnityPlayer.dll"
 $A sync | grep -E '^(msg|error)'
 check "the new Unity game at 21:9 (its engine draws wider by itself)" "steamval 4242420 res 2>/dev/null | grep -qx 1720x720"
+check "a game picked by hand since then keeps its shape" "[ \"\$(steamval 2379780 res)\" = 1280x800 ]"
 check "and a second sync changes nothing" "[ -z \"\$($A sync)\" ]"
+$A set 2379780 21:9 >/dev/null
+$A default 16:10 >/dev/null
+check "a game set by hand to what Every game had follows it again" "[ \"\$(steamval 2379780 res)\" = 1280x800 ]"
+$A set 211440 16:9 >/dev/null; $A set 211440 16:10 >/dev/null; $A set 2379780 21:9 >/dev/null; $A default 21:9 >/dev/null
+check "a game that can't do the new shape goes back to normal (Shuggy at 21:9)" "[ \"\$(field 211440 7)\" = 16:9 ]"
+$A default 16:9 >/dev/null; $A set 211440 16:10 >/dev/null; $A default 32:9 >/dev/null
+check "  but keeps a shape picked for it by hand" "[ \"\$(field 211440 7)\" = 16:10 ]"
+echo "--- one game's trouble doesn't stop the others"
+mv "$T/data/state/8870" "$T/data/state/8870.away"; echo x > "$T/data/state/8870"
+$A default 16:10 | grep -E '^(msg|error)' > "$T/one.txt"; cat "$T/one.txt"
+check "BioShock's notes can't be written: it's named, the others are 16:10" "grep -q \"didn't work for BioShock Infinite\" $T/one.txt && [ \"\$(steamval 367520 res)\" = 1280x800 ] && [ \"\$(steamval 4242420 res)\" = 1280x800 ]"
+rm "$T/data/state/8870"; mv "$T/data/state/8870.away" "$T/data/state/8870"
+$A sync | grep -E '^(msg|error)'
+check "  and it gets it at the next sync" "[ \"\$(steamval 8870 res)\" = 1280x800 ]"
 $A default 16:9 | grep -E '^(msg|error)'
-check "Every game 16:9: followers back to normal" "[ \"\$(steamval 4242420 res)\" = Default ] && [ \"\$(steamval 8870 res)\" = Default ] && [ \"\$(steamval 211440 res)\" = 1280x800 ]"
-check "own picks kept" "[ \"\$(steamval 2379780 res)\" = 1280x800 ] && [ \"\$(steamval 367520 res)\" = 2560x720 ]"
-$A set 2379780 16:9 >/dev/null
+check "Every game 16:9: every game back to normal, Shuggy to its own 1280x800" "[ \"\$(steamval 4242420 res)\" = Default ] && [ \"\$(steamval 8870 res)\" = Default ] && [ \"\$(steamval 367520 res)\" = Default ] && [ \"\$(steamval 1145360 res)\" = Default ] && [ \"\$(steamval 211440 res)\" = 1280x800 ]"
 check "Balatro back to exactly as found" "[ \"\$(steamval 2379780 res)\" = Default ] && [ \"\$(steamval 2379780 opts)\" = 'MANGOHUD=1 %command%' ]"
 
 echo "--- community reports: straight to the community board, no account"
@@ -371,6 +386,65 @@ EOF
 printf '{"built": "", "url": "", "report": {"kind": "board", "url": "", "page": ""}, "games": {}}\n' > "$T/open.json"
 $PY "$APPDIR/tools/build_community.py" --jsonl "$T/reports.jsonl" --out "$T/open.json"
 check "the board's reports.jsonl: each Frame's newest counts once" "FRATIO_COMMUNITY=$T/open.json $A status | grep -q \"\$(printf 'community\t2379780\t32:9\t1 of 2 say it looks right')\""
+
+echo "--- a game that crashes as it starts: Fix launch and Undo fix"
+man "$SD" 1055540 "A Short Hike"; touch "$SD/steamapps/common/A Short Hike/UnityPlayer.so"
+tool() { $PY -c "import json; print(json.load(open('$T/steam.json')).get('1055540', {}).get('tool', ''))"; }
+fixstate() { $A status | awk -F'\t' '$1=="launchfix" && $2==1055540 {print $3}'; }
+check "A Short Hike needs its launch fix, and its card says so" "[ \"\$(fixstate)\" = needed ] && field 1055540 9 | grep -q 'crashes as it starts'"
+check "  looking changed nothing" "[ -z \"\$(tool)\" ]"
+$A launchfix 1055540 on | grep -E '^(msg|error)'
+check "Fix launch: Proton picked in Steam" "[ \"\$(tool)\" = proton_11 ] && [ \"\$(fixstate)\" = fixed ]"
+$A set 1055540 32:9 >/dev/null
+check "  a shape goes on top of it" "[ \"\$(steamval 1055540 res)\" = 2560x720 ] && [ \"\$(tool)\" = proton_11 ]"
+$A set 1055540 16:9 >/dev/null
+check "  16:9 leaves the fix alone" "[ \"\$(steamval 1055540 res)\" = Default ] && [ \"\$(tool)\" = proton_11 ]"
+$A launchfix 1055540 off | grep -E '^(msg|error)'
+check "Undo fix: as it was" "[ -z \"\$(tool)\" ] && [ \"\$(fixstate)\" = needed ]"
+$PY - "$T/steam.json" <<'PYEOF'
+import json, sys
+d = json.load(open(sys.argv[1])); d["1055540"]["tool"] = "proton_experimental"; json.dump(d, open(sys.argv[1], "w"))
+PYEOF
+check "a Proton the person picked: no button, nothing to undo" "[ \"\$(fixstate)\" = own ] && $A launchfix 1055540 off | grep -q '^error' && [ \"\$(tool)\" = proton_experimental ]"
+check "a game with no launch fix is refused" "$A launchfix 2379780 on | grep -q '^error'"
+mkdir -p "$S/config"
+cat > "$S/config/config.vdf" <<'EOF'
+"InstallConfigStore"
+{
+	"1055540"
+	{
+		"name"		"not this one"
+	}
+	"CompatToolMapping"
+	{
+		"2656245251"
+		{
+			"name"		"SteamLinuxRuntime_4-arm64"
+			"config"		""
+			"priority"		"250"
+		}
+		"1055540"
+		{
+			"name"		"proton_11"
+			"config"		""
+			"priority"		"250"
+		}
+		"620"
+		{
+			"name"		""
+		}
+	}
+	"Other"
+	{
+		"7" { "name"		"x" }
+	}
+}
+EOF
+check "Steam's own file is read right" "$PY -I -c \"
+import importlib.util as u
+s = u.spec_from_file_location('f', '$APPDIR/fratio.py'); m = u.module_from_spec(s); s.loader.exec_module(m)
+st = m.Steam(); st.fake = None
+exit(st.tools() != {2656245251: 'SteamLinuxRuntime_4-arm64', 1055540: 'proton_11'})\""
 
 echo "--- log"
 $A log 5 | cut -c1-160

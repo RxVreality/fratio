@@ -41,6 +41,8 @@ FRATIO=2560x720 ~/fratio/fratio-run.sh %command%
 
 As the game starts, the wrapper looks at its files to find the engine and adds the size: Unity `-screen-width W -screen-height H -screen-fullscreen 1`, Unreal `-ResX=W -ResY=H`, Source `-w W -h H`, Godot `--resolution WxH`. `FRATIO_ENGINE_ARGS=0` in the launch options turns that off.
 
+Some games hold their own picture at 16:9 (A Short Hike). For those the book has `code_change`: Fratio changes a few bytes in the game's program file, checks them at every start, and 16:9 puts them back. If the file isn't what it expects, it leaves it alone.
+
 Fratio talks to Steam through the Steam client's own JavaScript (`SteamClient.Apps.SetAppResolutionOverride` and `SetAppLaunchOptions`), on the debugging port SteamOS opens for Steam on the Frame. Before changing anything it writes down what was there (`data/orig.json`, `settings_orig.json` and the `*_added.txt` lists), and 16:9 puts that back. `app/tests/sandbox_test.sh` and `app/tests/fix_test.sh` check this against a pretend Steam library: every file and Steam value must come back exactly as it was.
 
 The sizes are 1280x800 for 16:10, 1720x720 for 21:9 and 2560x720 for 32:9.
@@ -73,9 +75,12 @@ A release can mark older versions as ones that should update, with `<!-- fratio-
 
 `app/src/pads.h` reads controllers straight from Linux, only while the tab is open (`IsOverlayVisible`), and closes them again when it shuts. Nothing is grabbed, so Steam keeps getting every controller as usual.
 
+SteamVR lets one open panel have the gamepad at a time, and Select moves it on. The tab sets overlay flag `1 << 4` (named `AcceptsGamepadEvents` in old OpenVR headers) so it can be that panel, and listens to `VREvent_VRInputFocusChanged` (406) to know when it isn't. This was read from SteamVR's own dashboard code, not from documentation. If SteamVR never sends the event, the tab listens whenever it's open.
+
 - Gamepads (DualSense, DualShock 4, Xbox and others): their evdev node, Linux's gamepad layout (`BTN_SOUTH` is A or Cross). Steam's own virtual gamepads (`28de:11ff`) are skipped, since they repeat a controller that's read already.
 - PlayStation touchpads: their own evdev node, multitouch slots. One finger moves a cursor by how far it slides, like a laptop's touchpad; two fingers scroll; `BTN_LEFT` (the pad pressed in) clicks.
 - The 2026 Steam Controller (`28de:1302` to `1305`): on the Frame it only gets hid-generic, so there's no input device for its buttons or pads. Fratio reads its hidraw state reports (`0x42`, `0x45`, `0x47`) with the layout from SDL's `SDL_hidapi_steam_triton.c`: the right pad is the cursor, the left pad scrolls.
+- 8BitDo's SF30 / SN30 Pro, Pro 2 and Pro 3: Steam switches them to a report of their own (`0x04`) that Linux's driver ignores, so their input device goes silent. Fratio reads that report from hidraw, with the layout from SDL's `SDL_hidapi_8bitdo.c`.
 
 The d-pad and left stick move a highlight to the nearest button that way. Up and down in the list go game by game and glide the list along. A held direction repeats after 0.4 s, then every 0.11 s. The laser takes the tab back when it moves more than 40 page pixels or its trigger is pulled, since a hand resting with the laser on the tab still sends small moves. `fratio --pads 10` prints the controllers it finds and what they do, and `app/tests/pad_test.sh` checks this on a real kernel with two pretend controllers made with uinput.
 

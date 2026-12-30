@@ -14,8 +14,9 @@ Fratio offers every game installed on the Frame (Steam's own tools and games kno
   draw the size stays normal 16:9.
 - **The game book, `games.json`:** games that need more than a screen size (a saved setting, a mod or a fix). One
   entry each, including every AnyAspectRatio fix. The app reads it each time, so a new entry needs no code change.
-- **Every game:** one shape (in the tab) for every game with reason to think it can do it ("tested" or "untested");
-  games with their own pick keep theirs, and new games get it when Fratio next syncs (when the tab opens, and every
+- **Every game:** one shape (in the tab) for every game with reason to think it can do it ("works" or "untested"),
+  the ones picked by hand before too. One picked after that keeps its shape until Every game is pressed again. Games that
+  were running, and new games, get it when Fratio next syncs (when a game ends, when the tab opens, and every
   few minutes).
 
 Shapes: `"16:9"` is normal (nothing changed), `"16:10"` is 1280x800, `"21:9"` is 1720x720 and `"32:9"` is 2560x720
@@ -35,12 +36,20 @@ with `at_start`, using `{w}` and `{h}`, so that size is written before every sta
 | `credits` | Who made it possible (shown in the app). |
 | `screen_settings` | The screen size the game saves in its own files, so it starts at the new size. Each item: `kind`, `file`, and `keys` (setting name to value, using `{w}` and `{h}`). Optional `when`: `proton` or `native`, for a mod's build. Only values the game already saved are changed; 16:9 puts back exactly what was there. Optional `at_start` (true): also written each time the game starts, for a game that saves another size by itself. |
 | `fills_wide` | `true` for a game known to draw its gameplay to the edges while its videos, cutscenes or menus stay 16:9: Fratio then doesn't take their black sides as a sign that it can't draw wide. |
+| `code_change` | For a game whose own code holds its picture at 16:9 (A Short Hike). `file`: its program file, with `*` where a folder name can differ; `find`: the bytes to look for in hex, `??` for any byte, which must be there exactly once; `replace`: as many new bytes, where `@5` is the old byte number 5 (from 0) and `{wide}` is how much wider than 16:9 the shape is, as a 4-byte float (2 at 32:9). Checked at every start (a game update undoes it), and 16:9 puts the same bytes back. A version it doesn't recognise is left alone. |
 | `mod` | For `method: mod`: `name`, `author`, `licence`, `source`, `release`, `bundled` (true if the files ship with Fratio; only when the licence allows it), `packages` (one .tar.gz per build, inside `mods/`), `build_files` (a file that tells the builds apart), `mod_paths` (everything the mod and its loader create, taken out at 16:9 and kept for next time), `includes` (other parts and their licences). |
 | `fix` | For `method: fix`: a fix downloaded when someone picks a shape (never shipped with Fratio). `name`, `author`, `licence`, `page`; `download` (a URL pinned to one commit) and `sha256` (the zip must match it or it isn't used); `destination` (the folder inside the game the zip's files go to); `files` (each file it puts in the game folder; any game file it replaces is kept aside and put back at 16:9); `executable` / `executable_alternatives` (a file that shows this is the version the fix was made for); `ini_file` and `ini_resolution` (where the fix keeps its size: `kind` `pixels` gets 2560 and 720, `ratio` gets 32 and 9); `wine_dll_overrides` (DLLs Proton must load from the game folder, added to the launch options as `WINEDLLOVERRIDES`). |
 | `from` | `"AnyAspectRatio catalog"` on entries made by `tools/import_anyaspectratio.py`; running it again replaces only those. |
 | `needs`, `needs_message` | A path that must exist before the game can be given another shape here, and what to say if it doesn't. |
 | `launch_options`, `swap` | For `method: launcher` only (none today; Hades used it until it moved to a fix). |
 | `old_launcher` | A launcher's `swap` block kept after a game moved off it: the first change on a Frame that still has its patched files puts the originals back (the patched ones are kept in the notes). |
+
+**Games that crash as they start:** `launch_fixes` (next to `games`) lists games whose version Steam picks on the
+Frame doesn't start properly. The game's card gets a **Fix launch** button, which picks another compatibility tool in
+Steam (**Undo fix** puts back what was picked before). Nothing happens until someone presses it: Steam downloads the
+game's other version, which can keep its saves somewhere else. It's apart from the shapes, so a game doesn't need an
+entry in `games`. Fields: `appid`, `name`, `tool` (Steam's name for it, like `proton_11`), `note` (the card's line until
+it's fixed) and `tested`. These crashes can be random: start both versions many times before adding one.
 
 Kinds of saved setting (`kind`):
 

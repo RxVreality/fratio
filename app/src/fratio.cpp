@@ -72,7 +72,7 @@
 #include <thread>
 #include <vector>
 
-static const char* VERSION = "0.7.0";
+static const char* VERSION = "0.8.0";
 static const char* APP_KEY = "fratio.overlay";
 static const char* DASH_KEY = "fratio.dashboard";
 static const double LW = 1920, LH = 1080;   // the tab is laid out on a 1920x1080 page
@@ -890,11 +890,14 @@ struct GameRow {
   std::vector<SizeOpt> sizes;
   std::map<std::string, std::string> community;  // shape -> everyone's reports in one line
   std::string mine;                                // this Frame's last report
+  std::string launchFix;                           // crashes as it starts: needed | fixed | own (see fratio.py), or empty
+  bool hasFixButton() const { return launchFix == "needed" || launchFix == "fixed"; }
 };
 struct Model {
   bool loaded = false, master = true;
   std::string defShape = "16:9";  // "Every game": the shape for every game that can do it
-  int defCount = 0;               // how many games here take it
+  int defCount = 0, defTotal = 0; // how many games here are at it, of how many
+  int defWait = 0;                // how many will still get it: they were running when it was picked, or are new
   long askId = 0;                 // the last game played a while with no report since
   std::string askName, askShape;
   std::vector<GameRow> games;
@@ -916,6 +919,8 @@ static std::string parse(const std::string& outText, Model& m, bool& isErr) {
     } else if (f[0] == "default" && f.size() >= 3) {
       n.defShape = f[1];
       n.defCount = atoi(f[2].c_str());
+      n.defTotal = f.size() > 3 ? atoi(f[3].c_str()) : 0;
+      n.defWait = f.size() > 4 ? atoi(f[4].c_str()) : 0;
     } else if (f[0] == "game" && f.size() >= 10) {
       GameRow g;
       g.id = atol(f[1].c_str());
@@ -934,6 +939,9 @@ static std::string parse(const std::string& outText, Model& m, bool& isErr) {
     } else if (f[0] == "community" && f.size() >= 4) {
       for (auto& g : n.games)
         if (g.id == atol(f[1].c_str())) g.community[f[2]] = f[3];
+    } else if (f[0] == "launchfix" && f.size() >= 3) {
+      for (auto& g : n.games)
+        if (g.id == atol(f[1].c_str())) g.launchFix = f[2];
     } else if (f[0] == "mine" && f.size() >= 4) {
       for (auto& g : n.games)
         if (g.id == atol(f[1].c_str())) g.mine = f[3];
@@ -955,6 +963,8 @@ static std::string parse(const std::string& outText, Model& m, bool& isErr) {
     m.master = n.master;
     m.defShape = n.defShape;
     m.defCount = n.defCount;
+    m.defTotal = n.defTotal;
+    m.defWait = n.defWait;
     m.askId = n.askId;
     m.askName = n.askName;
     m.askShape = n.askShape;
@@ -1020,6 +1030,8 @@ struct Job {
     if (th.joinable()) th.join();
     return true;
   }
+  // Fratio's own quick look at something, not a change someone asked for: a press waits for it, and isn't lost.
+  bool background() const { return what == "status" || what == "log" || what == "sync"; }
   void finish() {
     if (th.joinable()) th.join();
   }
@@ -1163,7 +1175,8 @@ static void drawMark(cairo_t* cr, double cx, double cy, double s, double alpha =
 }
 
 enum Kind { HIT_MASTER, HIT_SEG, HIT_DETAILS, HIT_PANEL, HIT_DEFAULT, HIT_REPORT, HIT_ASK, HIT_RSHAPE, HIT_RCHIP,
-            HIT_RISSUE, HIT_RNOTE, HIT_RSEND, HIT_RCANCEL, HIT_INDEX, HIT_RESTART, HIT_CLOSE, HIT_AUTOSTART, HIT_UPDATE,
+            HIT_RISSUE, HIT_RNOTE, HIT_RDONE, HIT_RSEND, HIT_RCANCEL, HIT_INDEX, HIT_RESTART, HIT_CLOSE, HIT_AUTOSTART, HIT_UPDATE,
+            HIT_FIXLAUNCH,
             HIT_CYES, HIT_CRESTART, HIT_CNO, HIT_UYES, HIT_UNO };   // from HIT_CYES on: buttons on a panel
 
 // The list of games and its alphabet strip (like an iPhone's), on the 1920x1080 page.
@@ -1221,6 +1234,8 @@ struct UI {
   bool rIssue[NI] = {};
   std::string rNote;        // typed on SteamVR's keyboard, if they like
   bool wantKeyboard = false, typing = false;   // the note was tapped: the main loop opens the keyboard; it's open
+  bool typedLive = false;   // the keyboard sends each letter as it's typed
+  bool wantHide = false;    // the note is finished: the main loop puts the keyboard away
   int hoverKind = -1, hoverRow = -1, hoverCol = -1;
   std::string msg = "Looking for your games...";
   bool msgErr = false;
@@ -1292,6 +1307,13 @@ struct UI {
       if (s.shape == sh) return s.state;
     return sh == "16:9" ? "works" : "no";
   }
+  // Is this game being changed right now, by its own button or by Every game?
+  bool working(const GameRow& g) const {
+    if (!job.busy) return false;
+    std::string st = stateOf(g, m.defShape);
+    if (job.what == "default") return g.ready && !g.running && g.cur != m.defShape && (st == "works" || st == "untested");
+    return job.gameId == g.id;
+  }
   std::string picked(const GameRow& g) const { return m.master ? g.cur : g.choice; }
   bool segEnabled(const GameRow& g, int c) const {
     if (!m.master || !g.installed || g.running || job.busy) return false;
@@ -1308,7 +1330,38 @@ struct UI {
     for (int q = 0; q < NQ; q++) rAns[q] = -1;
     for (bool& i : rIssue) i = false;
     rNote.clear();
-    wantKeyboard = false;
+    wantKeyboard = wantHide = typing = false;
+  }
+
+  static int letters(const std::string& s) {   // UTF-8: every byte that starts a letter
+    int n = 0;
+    for (char c : s) n += ((unsigned char)c & 0xC0) != 0x80;
+    return n;
+  }
+  void doneTyping() {
+    typing = false;
+    wantHide = true;
+  }
+  // What SteamVR's keyboard just sent: a letter or a few, a backspace, Enter (finished) or Escape (finished).
+  void typed(const std::string& in) {
+    if (!typing) return;
+    typedLive = true;
+    if (in.size() > 1 && in[0] == '\x1b') return;   // an arrow key and the like
+    for (size_t i = 0; i < in.size();) {
+      unsigned char c = (unsigned char)in[i];
+      size_t n = 1;
+      while (i + n < in.size() && ((unsigned char)in[i + n] & 0xC0) == 0x80) n++;
+      if (c == '\b' || c == 0x7f) {
+        while (!rNote.empty() && ((unsigned char)rNote.back() & 0xC0) == 0x80) rNote.pop_back();
+        if (!rNote.empty()) rNote.pop_back();
+      } else if (c == '\n' || c == '\r' || c == 0x1b) {
+        doneTyping();
+        return;
+      } else if (c >= 0x20 && letters(rNote) < NOTE_MAX) {
+        rNote += in.substr(i, n);
+      }
+      i += n;
+    }
   }
 
   // The answers as fratio.py report takes them, after the game and shape.
@@ -1383,6 +1436,10 @@ struct UI {
       return;
     }
     if (reporting) {
+      if (typing) {   // only the note is up
+        if (h.kind == HIT_RDONE) doneTyping();
+        return;
+      }
       if (h.kind == HIT_RSHAPE) rShape = shapes()[h.col];
       else if (h.kind == HIT_RCHIP) rAns[h.row] = rAns[h.row] == h.col ? -1 : h.col;
       else if (h.kind == HIT_RISSUE) rIssue[h.col] = !rIssue[h.col];
@@ -1394,7 +1451,7 @@ struct UI {
           msgErr = true;
           return;
         }
-        if (job.busy && job.what != "status") {
+        if (job.busy && !job.background()) {
           msg = "One moment, still working on the last change.";
           msgErr = false;
           return;
@@ -1455,7 +1512,7 @@ struct UI {
       }
       return;
     }
-    if (job.busy && job.what != "status") {
+    if (job.busy && !job.background()) {
       msg = "One moment, still working on the last change.";
       msgErr = false;
       return;
@@ -1484,21 +1541,31 @@ struct UI {
       if (!m.master) {
         msg = "Fratio is off. Turn it on at the top first.";
         msgErr = true;
-      } else if (m.defShape == sh) {
-        msg = "Every game is already " + sh + ".";
-        msgErr = false;
-      } else {
+      } else {   // also when it's lit already: games picked by hand since then get it again
         msg = sh == "16:9" ? "Putting every game back to normal 16:9..."
                            : "Giving " + sh + " to every game that can do it. With many games this takes a minute...";
         msgErr = false;
+        m.defShape = sh;   // lit at once; the games follow when it's done
         job.start("default " + sh, "default", -1);
       }
       return;
     }
-    if (h.kind != HIT_SEG) return;
+    if (h.kind != HIT_SEG && h.kind != HIT_FIXLAUNCH) return;
     auto inst = installed();
     if (h.row < 0 || h.row >= (int)inst.size()) return;
     GameRow& g = m.games[inst[h.row]];
+    if (h.kind == HIT_FIXLAUNCH) {
+      if (!g.hasFixButton()) return;
+      bool on = g.launchFix == "needed";
+      msgErr = g.running;
+      if (g.running) {
+        msg = g.name + " is running. Close it first (Steam button, then Exit game), then try again.";
+        return;
+      }
+      msg = on ? "Switching " + g.name + " to its Windows version..." : "Undoing the launch fix for " + g.name + "...";
+      job.start("launchfix " + std::to_string(g.id) + (on ? " on" : " off"), "launchfix", g.id);
+      return;
+    }
     const std::string& sh = shapes()[h.col];
     if (!m.master) {
       msg = "Fratio is off. Turn it on at the top first.";
@@ -1676,13 +1743,16 @@ struct UI {
       text(cr, "Start a game: its screen takes the shape of what it draws.", 104, ny + 100, 23, false, FAINT, 980);
     }
 
-    // Every game: one shape for every game with reason to think it can do it
+    // Every game: one shape for every game that can do it, and how many of them really are at it now
     double ex = 1150, ew = 700;
     box(cr, ex, ny, ew, nh, 12, PANEL, m.defShape != "16:9" && m.master ? ACCENT_DARK : BORDER, 2);
     text(cr, "EVERY GAME", ex + 30, ny + 18, 20, true, FAINT);
-    std::string sub = m.defShape == "16:9" ? std::string("One shape for all games that can do it.")
-                                           : m.defShape + " for " + std::to_string(m.defCount) + " of your games.";
-    text(cr, sub, ex + 210, ny + 16, 21, false, m.defShape == "16:9" ? DIM : CYAN, ew - 236);
+    bool setting = job.busy && job.what == "default", plain = m.defShape == "16:9" && m.defCount == m.defTotal;
+    std::string sub = !m.master ? std::string("Fratio is off.")
+                    : setting ? "Setting your games to " + m.defShape + "..."
+                    : plain ? std::string("One shape for all games that can do it.")
+                    : m.defShape + " on " + std::to_string(m.defCount) + " of your " + std::to_string(m.defTotal) + " games.";
+    text(cr, sub, ex + 210, ny + 16, 21, false, m.master && (setting || !plain) ? CYAN : DIM, ew - 236);
     {
       double sw = 160, sh = 78, sx = ex + 30, sy = ny + 56;
       bool en = m.master && !job.busy;
@@ -1750,12 +1820,12 @@ struct UI {
       const GameRow& g = m.games[inst[i]];
       double y = top + i * (cardH + gap) - scroll;
       if (y > bottom || y + cardH < top - 10) continue;
-      bool working = job.busy && job.gameId == g.id;
       bool playing = live.app && (long)live.app == g.id;
       box(cr, 70, y, CARD_RIGHT - 70, cardH, 12, PANEL, playing ? ACCENT_DARK : BORDER, 2);
       text(cr, g.name, 104, y + 12, 30, true, TEXT, 840);
       RGB tc = g.running || !g.ready ? WARN : DIM;
-      text(cr, working ? std::string("Working on it...") : g.text, 104, y + 56, 21, false, working ? CYAN : tc, 840);
+      bool now = working(g);
+      text(cr, now ? std::string("Working on it...") : g.text, 104, y + 56, 21, false, now ? CYAN : tc, 840);
       {  // what everyone said: at its shape now if anyone reported that, else the shape with most reports
         std::string sh, line;
         auto f = g.community.find(g.cur);
@@ -1769,6 +1839,16 @@ struct UI {
       {
         double bx = 974, by = y + (cardH - 56) / 2, bw = 150, bh = 56;
         bool clipped = y < top - 4 || y + cardH > bottom + 4;
+        if (g.hasFixButton()) {   // two buttons, one above the other: Fix launch (or Undo fix), then Report
+          bool need = g.launchFix == "needed", hf = !panel() && hoverKind == HIT_FIXLAUNCH && hoverRow == (int)i;
+          bh = 50;
+          by = y + (cardH - 2 * bh - 8) / 2;
+          box(cr, bx, by, bw, bh, 10, need ? (hf ? ACCENT : ACCENT_DARK) : hf ? PANEL : PANEL2, need ? ACCENT : BORDER, 1.5);
+          label(cr, need ? "Fix launch" : "Undo fix", bx, by, bw, bh, 24, need, TEXT);
+          if (!clipped) hits.push_back({HIT_FIXLAUNCH, (int)i, 0, bx, by, bw, bh});
+          seen.push_back({HIT_FIXLAUNCH, (int)i, 0, bx, by, bw, bh});
+          by += bh + 8;
+        }
         bool hv = !panel() && hoverKind == HIT_REPORT && hoverRow == (int)i;
         box(cr, bx, by, bw, bh, 10, hv ? PANEL : PANEL2, BORDER, 1.5);
         label(cr, "Report", bx, by, bw, bh, 24, false, TEXT);
@@ -1919,9 +1999,29 @@ struct UI {
     hits.insert(hits.begin(), mine.begin(), mine.end());
   }
 
+  // The note while it's typed: all of it, big, at the top of the tab, where SteamVR's keyboard is least in the way.
+  void drawNote(cairo_t* cr) {
+    double x = 200, y = 30, w = 1520, h = 560, in = w - 136;
+    box(cr, x, y, w, h, 14, PANEL, ACCENT_DARK, 2);
+    text(cr, "Your note about " + rName, x + 40, y + 26, 38, true, TEXT, w - 80);
+    text(cr, "Only Fratio's maker reads it. It's never shown on the board.", x + 40, y + 80, 23, false, DIM, w - 80);
+    box(cr, x + 40, y + 130, w - 80, 300, 12, BG, ACCENT, 3);
+    const std::string s = rNote + "|";
+    double px = 36;   // smaller only if a full note needs it: the end, where the typing is, always shows
+    while (px > 22 && textHeight(cr, s, px, false, in, 99) > 270) px -= 2;
+    text(cr, s, x + 68, y + 146, px, false, TEXT, in, 0, 99);
+    text(cr, std::to_string(letters(rNote)) + " of " + std::to_string(NOTE_MAX) + " letters", x + 40, y + 474, 25, false, DIM);
+    double bx = x + w - 340, by = y + h - 104;
+    box(cr, bx, by, 300, 70, 12, ACCENT, ACCENT, 2);
+    label(cr, "Done", bx, by, 300, 70, 28, true, TEXT);
+    hits.insert(hits.begin(), {HIT_PANEL, -1, 0, x, y, w, h});
+    hits.insert(hits.begin(), {HIT_RDONE, 0, 0, bx, by, 300, 70});   // before the panel itself, so it wins
+  }
+
   // The Report panel: a few big buttons, and Fratio adds the facts it knows.
   void drawReport(cairo_t* cr) {
     dim(cr);
+    if (typing) { drawNote(cr); return; }
     double x = 200, y = 30, w = 1520, h = 940;
     const double CH = 56, ROW = 76;   // a button's height, and from one question to the next
     box(cr, x, y, w, h, 14, PANEL, ACCENT_DARK, 2);
@@ -1961,16 +2061,21 @@ struct UI {
     question(2, step - gap);
     question(3, step - gap);
     title(cy, "Notes", "(optional)");
+    bool tall = false;   // a longer note gets three lines, and the small print one
     {
       bool hv = hoverKind == HIT_RNOTE;
       double nw = 6 * step - gap;
-      box(cr, left, cy, nw, CH, 10, hv ? PANEL2 : BG, typing ? ACCENT : BORDER, 2);
-      text(cr, rNote.empty() ? std::string("Tap to type something the buttons don't cover") : rNote, left + 20, cy + 13, 23,
-           false, rNote.empty() ? FAINT : TEXT, nw - 40);
-      mine.push_back({HIT_RNOTE, 0, 0, left, cy, nw, CH});
+      tall = textWidth(cr, rNote, 23, false) > nw - 40;
+      double nh = tall ? 104 : CH;
+      box(cr, left, cy, nw, nh, 10, hv ? PANEL2 : BG, BORDER, 2);
+      if (tall) text(cr, rNote, left + 20, cy + 6, 22, false, TEXT, nw - 40, 0, 3);
+      else text(cr, rNote.empty() ? std::string("Tap to type something the buttons don't cover") : rNote, left + 20, cy + 13, 23,
+                false, rNote.empty() ? FAINT : TEXT, nw - 40);
+      mine.push_back({HIT_RNOTE, 0, 0, left, cy, nw, nh});
     }
     cy += ROW;
-    text(cr, "Fratio adds what it knows: the game, the shape, the size it really drew, its engine and Proton version, and "
+    if (tall) text(cr, "Reports are anonymous. Only Fratio's maker reads the note.", x + 40, y + h - 78, 19, false, FAINT, w - 640);
+    else text(cr, "Fratio adds what it knows: the game, the shape, the size it really drew, its engine and Proton version, and "
              "Fratio's version. Reports are anonymous. A note is never shown on the board: only Fratio's maker reads it.",
          x + 40, cy + 6, 19, false, FAINT, w - 640, 0, 4);
     bool ready = rAns[0] >= 0 && rAns[1] >= 0;
@@ -2001,8 +2106,8 @@ struct UI {
     cy += text(cr,
                "A size for a game changes, for that game only: Steam's screen size for it and its launch options (Fratio's "
                "launcher tells Unity, Unreal, Source and Godot games the size as they start), and for some games their "
-               "saved settings, a mod or a fix. Every game gives one size to all games with reason to think they can do "
-               "it; a game's own pick wins. Everything replaced is written down first; 16:9 puts it all back exactly.",
+               "saved settings, a mod or a fix. Every game sets all games marked tested or untested for a size to it, also "
+               "those you picked one for; a game picked after that keeps its own. 16:9 puts everything back exactly.",
                x + 36, cy, 22, false, DIM, w - 72, 0, 5) + 16;
     text(cr, "Thanks to", x + 36, cy, 26, true, TEXT);
     cy += 40;
@@ -2042,7 +2147,11 @@ struct UI {
       if (same(h, f)) return &h;
     return nullptr;
   }
-  static bool listKind(const Hit& h) { return (h.kind == HIT_SEG || h.kind == HIT_REPORT) && h.row >= 0; }
+  static bool listKind(const Hit& h) { return (h.kind == HIT_SEG || h.kind == HIT_REPORT || h.kind == HIT_FIXLAUNCH) && h.row >= 0; }
+  bool rowHasFix(int r) const {
+    auto inst = installed();
+    return r >= 0 && r < (int)inst.size() && m.games[inst[r]].hasFixButton();
+  }
   // What the highlight can land on: the open panel's buttons, or everything on the page.
   bool focusable(const Hit& h) const {
     if (h.kind == HIT_PANEL || h.kind == HIT_INDEX) return false;
@@ -2123,6 +2232,14 @@ struct UI {
     redrawSoon = true;
   }
   // The d-pad or stick: the next button that way. Up and down in the list go game by game, gliding it along.
+  // Another panel has the gamepad now: no highlight or cursor here, and nothing stays held.
+  void padLeft() {
+    if (padMode == 0) return;
+    padMode = 0;
+    curDown = pressed = dragging = scrubbing = false;
+    hoverKind = -1;
+    indexY = -1;
+  }
   void padMove(int dir) {
     if (padMode != 1) {
       bool fromCursor = padMode == 2;
@@ -2138,10 +2255,17 @@ struct UI {
     Hit c = *cur;
     bool vertical = dir == pads::UP || dir == pads::DOWN;
     if (vertical && !panel() && listKind(c)) {
-      int n = (int)installed().size(), r = c.row + (dir == pads::DOWN ? 1 : -1);
-      if (r >= n) return;
-      if (r >= 0) {
-        focus = {c.kind, r, c.col, c.x, c.y + (r - c.row) * (CARD_H + CARD_GAP), c.w, c.h};
+      bool down = dir == pads::DOWN;
+      int n = (int)installed().size(), r = c.row + (down ? 1 : -1);
+      auto kind = c.kind;
+      if (kind != HIT_SEG) {   // a card can have two buttons there: Fix launch over Report
+        if (kind == (down ? HIT_FIXLAUNCH : HIT_REPORT) && rowHasFix(c.row)) {
+          kind = down ? HIT_REPORT : HIT_FIXLAUNCH;
+          r = c.row;
+        } else kind = down && rowHasFix(r) ? HIT_FIXLAUNCH : HIT_REPORT;
+      }
+      if (r >= 0 && r < n) {   // past the last game: on to Details, below the list
+        focus = {kind, r, c.col, c.x, c.y + (r - c.row) * (CARD_H + CARD_GAP), c.w, c.h};
         showRow(r);
         setHover();
         return;
@@ -2189,6 +2313,7 @@ struct UI {
       updating = false;
       upErr.clear();   // read by now
     } else if (closing) closing = false;
+    else if (typing) doneTyping();
     else if (reporting) reporting = false;
     else if (details) details = false;
   }
@@ -2199,6 +2324,7 @@ struct UI {
     if (padMode == 1 && hasFocus && listKind(focus)) {
       int n = (int)installed().size(), r = std::max(0, std::min(n - 1, focus.row + (dir > 0 ? per : -per)));
       focus.row = r;
+      if (focus.kind == HIT_FIXLAUNCH && !rowHasFix(r)) focus.kind = HIT_REPORT;
       focus.w = 0;   // its place on the page isn't known until the next picture
       showRow(r);
       setHover();
@@ -2411,7 +2537,8 @@ static void fillTest(UI& ui, bool lng) {
   ui.m.loaded = true;
   ui.autoStart = lng ? UI::AUTO_OFF : UI::AUTO_ON;
   ui.m.defShape = lng ? "16:10" : "16:9";
-  ui.m.defCount = lng ? 1888 : 0;
+  ui.m.defCount = lng ? 1888 : 12;
+  ui.m.defTotal = lng ? 1999 : 12;
   for (int i = 0; i < 12; i++) {
     GameRow g;
     g.id = 100 + i;
@@ -2425,6 +2552,7 @@ static void fillTest(UI& ui, bool lng) {
                       "(LGPL-2.1); ultra-wide mod by p1xel8ted (GPL-3.0); and everyone who tested it on their own machines." : "";
     for (const char* sh : {"16:9", "16:10", "21:9", "32:9"}) g.sizes.push_back({sh, i % 2 ? "untested" : "no"});
     if (lng) g.community["16:10"] = "1888 of 1999 say it looks right, often a slideshow";
+    if (i % 4 == 0) g.launchFix = i ? "fixed" : "needed";
     if (lng) g.mine = "Cut off or zoomed in, slideshow (potato) (2026-12-16)";
     ui.m.games.push_back(g);
   }
@@ -2532,6 +2660,18 @@ static int selftest() {
     g.tick(3, 0.1, out);
     check(one(pads::SCROLL) && out[0].dy > 200, "  right stick down: scrolls down");
     out.clear();
+    g.abs(ABS_RY, 0);
+    g.abs(ABS_RZ, 32767);
+    g.tick(3.1, 0.1, out);
+    check(out.empty(), "  a trigger on RZ (PlayStation, Xbox with a cable): scrolls nothing");
+    pads::Gamepad bt;   // Xbox and 8BitDo pads over Bluetooth
+    bt.scrollAxis = ABS_RZ;
+    bt.ry.min = 0;
+    bt.ry.max = 65535;
+    bt.abs(ABS_RZ, 65535);
+    bt.tick(3, 0.1, out);
+    check(one(pads::SCROLL) && out[0].dy > 200, "  right stick on RZ (Xbox, 8BitDo over Bluetooth): scrolls down");
+    out.clear();
   }
   {
     pads::Touchpad t;
@@ -2604,6 +2744,52 @@ static int selftest() {
     other[0] = 0x79;
     check(!pads::parseSteam(other.data(), other.size(), st), "  other reports (battery and so on) are ignored");
   }
+  {  // 8BitDo's own reports; the first is a real one from an SN30 Pro, nothing pressed
+    const std::vector<uint8_t> rest = {0x04, 0x0f, 0x7f, 0x80, 0x80, 0x7f, 0, 0, 0, 0, 0x3c, 0, 1, 0x61, 0x3c};
+    pads::BitdoPad bp;
+    double now = 0;
+    auto feed = [&](int at, int v) {
+      auto d = rest;
+      if (at) d[at] = (uint8_t)v;
+      out.clear();
+      bp.feed(d.data(), d.size(), now += 0.1, out);
+    };
+    feed(0, 0);
+    bp.pad.tick(now, 0.1, out);
+    check(out.empty(), "8BitDo (SN30 Pro): at rest nothing happens");
+    feed(1, 4);
+    check(one(pads::DOWN), "  d-pad down: one step down");
+    feed(1, 6);
+    check(one(pads::LEFT), "  d-pad left: one step left");
+    feed(0, 0);
+    feed(3, 0);
+    check(one(pads::UP), "  left stick up: one step up");
+    feed(8, 0x01);
+    check(one(pads::PRESS), "  first button: press, once");
+    feed(8, 0x01);
+    check(out.empty(), "  still held: no second press");
+    feed(8, 0x02);
+    check(one(pads::BACK), "  second button: back");
+    feed(8, 0x80);
+    check(one(pads::PAGE_DOWN), "  R: a page down");
+    feed(5, 0xff);
+    bp.pad.tick(now, 0.1, out);
+    check(one(pads::SCROLL) && out[0].dy > 200, "  right stick down: scrolls down");
+    auto normal = rest;
+    normal[0] = 0x03;
+    normal[1] = 4;
+    out.clear();
+    bp.feed(normal.data(), normal.size(), now, out);
+    check(out.empty(), "  its normal reports are left to Linux: nothing counts twice");
+    pads::BitdoPad held;
+    auto d = rest;
+    d[8] = 0x01;
+    held.feed(d.data(), d.size(), now, out);
+    check(out.empty(), "  a button already held when the tab opens: no press");
+    check(pads::bitdoPad(0x2dc8, 0x6101) && !pads::bitdoPad(0x2dc8, 0x5200) && !pads::bitdoPad(0x045e, 0x6101),
+          "  only the 8BitDo pads Steam switches");
+    out.clear();
+  }
   {  // the highlight in the tab
     UI ui;
     fillTest(ui, false);
@@ -2626,6 +2812,13 @@ static int selftest() {
     act(pads::LEFT);
     act(pads::LEFT);
     check(ui.focus.kind == HIT_REPORT && ui.focus.row == 6, "  left past 16:9: the game's Report button");
+    act(pads::UP);
+    act(pads::UP);
+    act(pads::RIGHT);
+    act(pads::LEFT);
+    check(ui.focus.kind == HIT_FIXLAUNCH && ui.focus.row == 4, "  left past 16:9 on a game with a launch fix: its button");
+    act(pads::DOWN);
+    check(ui.focus.kind == HIT_REPORT && ui.focus.row == 4, "  down: that game's Report button");
     for (int i = 0; i < 7; i++) act(pads::UP);
     check(ui.focus.kind == HIT_DEFAULT && ui.scroll == 0, "  up past the first game: out of the list, to Every game");
     act(pads::PAGE_DOWN);
@@ -2660,6 +2853,24 @@ static int selftest() {
       tap(HIT_RNOTE, 0);
       check(ui.wantKeyboard, "  the note: asks for SteamVR's keyboard");
       ui.wantKeyboard = false;
+      ui.typing = true;   // the main loop does this once the keyboard is up
+      draw();
+      for (const char* k : {"H", "i", "x", "\b", "\xc3\xa9", "\b", " there", "\x1b[D"}) ui.typed(k);
+      check(ui.rNote == "Hi there" && ui.typedLive, "  typing: each letter lands in the note, backspace takes one back");
+      tap(HIT_RSEND, 0);
+      check(ui.reporting && ui.typing, "  only the note is up: Send isn't there");
+      tap(HIT_RDONE, 0);
+      check(!ui.typing && ui.wantHide && ui.rNote == "Hi there", "  Done: the note is kept, the keyboard goes away");
+      ui.wantHide = false;
+      ui.typed("z");
+      check(ui.rNote == "Hi there", "  a late letter changes nothing");
+      ui.typing = true;
+      for (int i = 0; i < NOTE_MAX + 9; i++) ui.typed("\xc3\xa9");
+      check(UI::letters(ui.rNote) == NOTE_MAX, "  it stops at the most letters a note can have");
+      ui.typed("\n");
+      check(!ui.typing && ui.wantHide, "  Enter finishes too");
+      ui.wantHide = false;
+      draw();
       for (int& a : ui.rAns) a = 0;
       ui.rNote = "it's $HOME";
       check(ui.reportWords() == " right smooth fine yes first wrongsize,ingame 'it'\\''s $HOME'", "  the words fratio.py gets, the note quoted");
@@ -2672,6 +2883,22 @@ static int selftest() {
     draw();
     act(pads::CURSOR);   // a touchpad: the cursor appears where the highlight was
     check(ui.padMode == 2, "  a touchpad: the cursor takes over");
+    {   // which panel has the gamepad (pads::InputFocus)
+      pads::InputFocus f;
+      check(f.listen(0), "  SteamVR hasn't said who has the gamepad: the tab listens");
+      check(f.changed(77, 5, 1) && !f.listen(1.1) && !f.listen(9), "  another panel has it: the tab doesn't listen");
+      check(!f.changed(78, 5, 2), "  still another panel: nothing new");
+      check(f.changed(0, 5, 3) && !f.listen(3.1) && f.listen(3.3), "  it comes to the tab: listens, but not to the press that did it");
+      check(f.changed(77, 5, 4) && f.changed(5, 5, 5) && f.listen(5.3), "  the app's own process number means the same");
+      f.changed(77, 5, 6);
+      f.closed();
+      check(f.listen(6), "  the tab shut: starts afresh");
+      auto keep = ui.padMode;
+      ui.curDown = true;
+      ui.padLeft();
+      check(ui.padMode == 0 && !ui.curDown && ui.hoverKind == -1, "  the gamepad leaves: no highlight or cursor stays");
+      ui.padMode = keep;
+    }
     for (auto& h : ui.hits)
       if (h.kind == HIT_CLOSE) { ui.curX = h.x + h.w / 2; ui.curY = h.y + h.h / 2; }
     ui.padAct(Action{pads::CURSOR, 0.5, 0}, tn);
@@ -2680,6 +2907,72 @@ static int selftest() {
     act(pads::CLICK_UP);
     check(ui.closing, "  the pad pressed in: Close is clicked");
     act(pads::BACK);
+    // Every button there is can be reached with the d-pad alone, from where the highlight starts, on the page and in
+    // each panel (Details comes after the last game).
+    auto reach = [&](const char* where, int but = -1) {
+      ui.scroll = ui.scrollTarget = 0;
+      ui.padMode = 1;
+      ui.hasFocus = false;
+      ui.focusPanel = ui.panelId();
+      draw();
+      std::vector<Hit> all, got, todo{ui.focus};
+      for (auto& h : ui.hits)
+        if (ui.focusable(h) && h.kind != but && !UI::findIn(all, h)) all.push_back(h);
+      while (!todo.empty()) {
+        Hit h = todo.back();
+        todo.pop_back();
+        if (UI::findIn(got, h)) continue;
+        got.push_back(h);
+        for (auto a : {pads::UP, pads::DOWN, pads::LEFT, pads::RIGHT}) {
+          ui.scroll = ui.scrollTarget = 0;
+          draw();
+          ui.focus = h;
+          ui.padAct(Action{a}, tn);
+          if (UI::findIn(all, ui.focus)) todo.push_back(ui.focus);
+        }
+      }
+      std::string miss;
+      for (auto& h : all)
+        if (!UI::findIn(got, h)) miss += " " + std::to_string(h.kind) + "/" + std::to_string(h.row) + "/" + std::to_string(h.col);
+      check(miss.empty() && !all.empty(), (std::string("  d-pad alone reaches every button: ") + where + miss).c_str());
+    };
+    int last = (int)ui.installed().size() - 1;
+    ui.padMode = 1;
+    ui.focusPanel = 0;
+    ui.hasFocus = false;
+    draw();
+    for (int i = 0; i <= last + 3 && ui.focus.kind != HIT_DETAILS; i++) act(pads::DOWN);
+    check(ui.focus.kind == HIT_DETAILS, "  down past the last game: Details");
+    act(pads::UP);
+    check(UI::listKind(ui.focus) && ui.focus.row == last, "  up from Details: the last game again");
+    ui.newV = "9.9.9";   // the Update button is there too
+    reach("the page", HIT_DETAILS);
+    ui.newV.clear();
+    ui.openReport(ui.m.games[0].id, ui.m.games[0].name, "16:9");
+    reach("Report");
+    ui.reporting = false;
+    ui.closing = true;
+    reach("Close Fratio?");
+    ui.closing = false;
+    ui.updating = true;
+    reach("Update");
+    ui.updating = false;
+  }
+  {  // Every game: which cards say it's working, and the count comes from what the games really have
+    UI ui;
+    fillTest(ui, false);   // every second game can do any shape, the others only 16:9
+    ui.m.games[3].cur = "21:9";
+    ui.m.games[5].running = true;
+    ui.m.defShape = "21:9";
+    check(!ui.working(ui.m.games[1]), "Every game: nothing is working before a press");
+    ui.job.busy = true;
+    ui.job.what = "default";
+    check(ui.working(ui.m.games[1]) && !ui.working(ui.m.games[0]) && !ui.working(ui.m.games[3]) && !ui.working(ui.m.games[5]),
+          "  pressed: the games that change say so, not one that can't, is there already or runs");
+    ui.job.busy = false;
+    bool err;
+    parse("master\ton\ndefault\t32:9\t30\t32\t1\n", ui.m, err);
+    check(ui.m.defShape == "32:9" && ui.m.defCount == 30 && ui.m.defTotal == 32 && ui.m.defWait == 1, "  30 of 32 at it, 1 waiting");
   }
   {  // starting with SteamVR, and a newer Fratio
     UI ui;
@@ -2726,7 +3019,7 @@ static int selftest() {
     check(ui.updating && ui.upErr == "A game is running.", "  and so does the panel");
     check(!ui.tookUpdate("", true) && !ui.upErr.empty(), "  a helper that says nothing counts as not installed");
     check(ui.tookUpdate("installed\t9.0.0\n", true), "  installed");
-    ui.tookUpdate("newest\t0.7.0\n", false);
+    ui.tookUpdate("newest\t0.8.0\n", false);
     draw();
     check(!ui.updating && !has(HIT_UPDATE), "  the newest one runs: the button is gone");
   }
@@ -2815,10 +3108,26 @@ static int layoutCheck(const std::string& shots) {
     { UI ui; fillIn(ui, lng); ui.openReport(101, ui.m.games[1].name, "16:10"); ui.rAns[0] = ui.rAns[1] = 3; page(n + ", Report", ui);
       ui.rIssue[0] = ui.rIssue[1] = ui.rIssue[4] = true; ui.rAns[4] = 0;
       ui.rNote = lng ? std::string(NOTE_MAX, 'W') : "The size only stuck after I set it in the video menu.";
-      page(n + ", Report, a problem", ui); }
+      page(n + ", Report, a problem", ui);
+      ui.rNote = "It opened at 16:9 the first time. I set 2160 x 720 in the video menu and restarted, then it was right. "
+                 "The menus are still laid out for 16:9, so the buttons sit in the middle of the screen, and the map is cut off at the top.";
+      page(n + ", Report, a longer note", ui);
+      ui.typing = true;
+      page(n + ", Report, typing", ui);
+      ui.rNote = lng ? std::string(NOTE_MAX, 'W') : "";
+      page(n + ", Report, typing, " + (lng ? "full" : "nothing yet"), ui); }
   }
   { UI ui; page("still loading", ui); }
   { UI ui; ui.m.loaded = true; page("no games", ui); }
+  {
+    UI ui;
+    fillTest(ui, true);
+    ui.m.defShape = "32:9";
+    ui.job.busy = true;   // as if Every game was just pressed
+    ui.job.what = "default";
+    page("setting every game", ui);
+    ui.job.busy = false;
+  }
   printf(fails ? "%d FAILED\n" : "ALL PASSED\n", fails);
   return fails;
 }
@@ -3149,6 +3458,10 @@ int main(int argc, char** argv) {
   auto cb = O->SetOverlayFlag(dash, (vr::VROverlayFlags)(1 << 23), true);
   auto cc = O->SetOverlayFlag(dash, (vr::VROverlayFlags)(1 << 25), true);
   logf("SteamVR's close button under the tab: %s, %s", O->GetOverlayErrorNameFromEnum(cb), O->GetOverlayErrorNameFromEnum(cc));
+  // The tab can have the gamepad, like Steam's own panels: SteamVR's dashboard only gives it to a tab with this flag
+  // (1 << 4: VROverlayFlags_AcceptsGamepadEvents in old OpenVR headers, no name in new ones). See pads::InputFocus.
+  auto cg = O->SetOverlayFlag(dash, (vr::VROverlayFlags)(1 << 4), true);
+  logf("the tab can have the gamepad: %s", O->GetOverlayErrorNameFromEnum(cg));
   {  // which headset this is, for reports (fratio.py this_frame)
     char b[128] = "";
     vr::VRSystem()->GetStringTrackedDeviceProperty(vr::k_unTrackedDeviceIndex_Hmd, vr::Prop_ModelNumber_String, b, sizeof b);
@@ -3193,6 +3506,17 @@ int main(int argc, char** argv) {
   ctrls.logLine = [](const char* s) { logf("%s", s); };
   bool padsOpen = false;
   auto t0 = Clock::now(), lastPadScan = t0, lastPadPoll = t0, padsOpenedAt = t0, lastPadAct = t0 - std::chrono::seconds(9);
+  pads::InputFocus padFocus;
+  auto focusEvent = [&](const vr::VREvent_t& e, const char* from) {
+    if (e.eventType != vr::VREvent_InputFocusChanged) return;
+    uint32_t pid = e.data.process.pid, me = (uint32_t)getpid();
+    bool was = padFocus.state != pads::InputFocus::OTHER;
+    if (!padFocus.changed(pid, me, secs(t0, Clock::now()))) return;
+    bool mine = padFocus.state == pads::InputFocus::MINE;
+    logf("the gamepad is %s (%s, active tab: %s)", mine ? "Fratio's" : "another panel's", from,
+         O->IsActiveDashboardOverlay(dash) ? "yes" : "no");
+    if (!mine && was) { ui.padLeft(); dirty = true; }
+  };
   double laserX = -1, laserY = -1;   // where the laser was when a controller took the tab
   while (!g_stop) {
     vr::VREvent_t ev;
@@ -3201,8 +3525,10 @@ int main(int argc, char** argv) {
         vr::VRSystem()->AcknowledgeQuit_Exiting();
         g_stop = true;
       }
+      focusEvent(ev, "system");
     }
     while (O->PollNextOverlayEvent(dash, &ev, sizeof ev)) {
+      focusEvent(ev, "tab");
       double x = ev.data.mouse.x, y = LH - ev.data.mouse.y;  // SteamVR's mouse counts y from the bottom
       auto tnow = Clock::now();
       if (ui.padMode != 0 && (ev.eventType == vr::VREvent_MouseMove || ev.eventType == vr::VREvent_FocusLeave)) {
@@ -3242,7 +3568,7 @@ int main(int argc, char** argv) {
           dirty = true;
           break;
         case vr::VREvent_KeyboardDone:
-          if (ui.typing && ui.reporting) {
+          if (ui.typing && ui.reporting && !ui.typedLive) {   // it kept the letters to itself: take them now
             char b[NOTE_MAX * 4 + 1] = "";   // UTF-8: up to 4 bytes a letter
             O->GetKeyboardText(b, sizeof b);
             ui.rNote = b;
@@ -3250,7 +3576,11 @@ int main(int argc, char** argv) {
           ui.typing = false;
           dirty = true;
           break;
-        case vr::VREvent_KeyboardClosed:   // put away without Done: the note stays as it was
+        case vr::VREvent_KeyboardCharInput:
+          ui.typed(std::string(ev.data.keyboard.cNewInput, strnlen(ev.data.keyboard.cNewInput, sizeof ev.data.keyboard.cNewInput)));
+          dirty = true;
+          break;
+        case vr::VREvent_KeyboardClosed:   // put away without Done: what's typed so far stays
           ui.typing = false;
           dirty = true;
           break;
@@ -3281,10 +3611,16 @@ int main(int argc, char** argv) {
     if (!vis) ui.typing = false;   // the keyboard went with the dashboard
     visible = vis;
 
-    if (ui.wantKeyboard) {   // the note in a report
+    if (ui.wantHide) {
+      ui.wantHide = false;
+      O->HideKeyboard();
+      dirty = true;
+    }
+    if (ui.wantKeyboard) {   // the note in a report: Minimal sends each letter as it's typed, so the tab can show it
       ui.wantKeyboard = false;
+      ui.typedLive = false;
       auto r = O->ShowKeyboardForOverlay(dash, vr::k_EGamepadTextInputModeNormal, vr::k_EGamepadTextInputLineModeSingleLine,
-                                         vr::KeyboardFlag_Modal, "A note for Fratio's maker", NOTE_MAX, ui.rNote.c_str(), 0);
+                                         vr::KeyboardFlag_Minimal | vr::KeyboardFlag_Modal, "A note for Fratio's maker", NOTE_MAX, ui.rNote.c_str(), 0);
       ui.typing = r == vr::VROverlayError_None;
       if (!ui.typing) {
         logf("the keyboard didn't open: %s", O->GetOverlayErrorNameFromEnum(r));
@@ -3354,6 +3690,7 @@ int main(int argc, char** argv) {
       auto acts = ctrls.poll(secs(t0, now), dt);
       if (secs(padsOpenedAt, now) < 0.25) acts.clear();   // the press that opened the dashboard isn't for the tab
       if (ui.typing) acts.clear();   // it's for the keyboard
+      if (!padFocus.listen(secs(t0, now))) acts.clear();   // another panel has the gamepad
       for (auto& a : acts) {
         if (ui.padAct(a, now)) dirty = true;
         lastPadAct = now;
@@ -3362,6 +3699,7 @@ int main(int argc, char** argv) {
     } else if (padsOpen) {
       ctrls.closeAll();
       padsOpen = false;
+      padFocus.closed();
       ui.padMode = 0;
       ui.curDown = false;
     }
@@ -3375,6 +3713,8 @@ int main(int argc, char** argv) {
         ui.live = eng.live;
         dirty = true;
         if (eng.live.app != lastLiveApp) {  // a game started or ended: its "running" changed
+          if (lastLiveApp && lastSync < now - std::chrono::seconds(10))   // one ended: if it still has to get the
+            lastSync = now - std::chrono::seconds(590);                   // Every game shape, it does in 10 s
           lastLiveApp = eng.live.app;
           if (!ui.job.busy && !ui.installing()) { ui.job.start("status", "status", 0); lastStatus = now; }
         }
@@ -3389,7 +3729,6 @@ int main(int argc, char** argv) {
         if (!m.empty()) {
           ui.msg = m;
           ui.msgErr = err;
-          lastStatus = now - std::chrono::seconds(60);  // show its new shape soon
         }
       } else if (what != "status" && what != "log") {
         ui.msg = m.empty() ? "Done." : m;
@@ -3401,9 +3740,9 @@ int main(int argc, char** argv) {
       lastStatus = now;
       dirty = true;
     }
-    // Games installed since the last look get the every-game shape: soon after start, when the tab opens (at most
-    // every 2 minutes) and every 10 minutes.
-    if (!ui.job.busy && !ui.installing() && ui.m.loaded && ui.m.defShape != "16:9" &&
+    // Games installed since the last look, or running when Every game was pressed, get its shape: soon after start,
+    // when a game ends, when the tab opens (at most every 2 minutes) and every 10 minutes.
+    if (!ui.job.busy && !ui.installing() && ui.m.loaded && (ui.m.defShape != "16:9" || ui.m.defWait > 0) &&
         (secs(lastSync, now) > 600 || (visible && secs(lastSync, now) > 120))) {
       ui.job.start("sync", "sync", 0);
       lastSync = now;

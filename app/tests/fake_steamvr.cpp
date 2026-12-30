@@ -5,7 +5,8 @@
 // FAKE_STEAMVR is a folder the test and the program talk through:
 //   apps     SteamVR's list of apps: there while Fratio is on it, holding 1 or 0 for whether it starts with SteamVR
 //   click    the test writes "x y" (on the tab's 1920x1080 page): the laser points there and its trigger is pulled
-//   type     what the test types when SteamVR's keyboard is asked for (Done is pressed right after)
+//   type     what the test types on SteamVR's keyboard, sent letter by letter; the keyboard stays up until Fratio
+//            hides it. With a file "buffered" there too, no letters are sent and its own Done is pressed right after
 //   quit     the test makes it: SteamVR is closing
 //   tab.png  the tab's newest picture (only when there's no GPU, so Fratio hands over plain pictures)
 //   log      what Fratio asked for, one line each
@@ -18,6 +19,7 @@
 #include <cairo.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -128,16 +130,27 @@ vr::EVROverlayError overlayRaw(void*, vr::VROverlayHandle_t h, void* px, uint32_
 
 // ---- the keyboard
 std::string g_typed;
-vr::EVROverlayError keyboardShow(void*, vr::VROverlayHandle_t, vr::EGamepadTextInputMode, vr::EGamepadTextInputLineMode, uint32_t,
+void keyboardEvent(vr::EVREventType type, const std::string& in = "") {
+  vr::VREvent_t e{};
+  e.eventType = type;
+  memcpy(e.data.keyboard.cNewInput, in.data(), std::min(in.size(), sizeof e.data.keyboard.cNewInput));
+  g_events.push_back(e);
+}
+void keyboardHide(void*) {
+  say("HideKeyboard");
+  keyboardEvent(vr::VREvent_KeyboardClosed);
+}
+vr::EVROverlayError keyboardShow(void*, vr::VROverlayHandle_t, vr::EGamepadTextInputMode, vr::EGamepadTextInputLineMode, uint32_t flags,
                                  const char*, uint32_t, const char* before, uint64_t) {
   say(std::string("ShowKeyboardForOverlay ") + before);
   std::ifstream f(at("type"));
   if (!std::getline(f, g_typed)) return vr::VROverlayError_KeyboardAlreadyInUse;
-  for (auto type : {vr::VREvent_KeyboardDone, vr::VREvent_KeyboardClosed}) {
-    vr::VREvent_t e{};
-    e.eventType = type;
-    g_events.push_back(e);
+  if ((flags & vr::KeyboardFlag_Minimal) && access(at("buffered").c_str(), F_OK) != 0) {
+    for (char c : g_typed) keyboardEvent(vr::VREvent_KeyboardCharInput, std::string(1, c));
+    return vr::VROverlayError_None;
   }
+  keyboardEvent(vr::VREvent_KeyboardDone);
+  keyboardEvent(vr::VREvent_KeyboardClosed);
   return vr::VROverlayError_None;
 }
 uint32_t keyboardText(void*, char* out, uint32_t n) {
@@ -169,6 +182,7 @@ class ClientCore {   // the order SteamVR's loader calls them in
     FILL(g_overlay, IVROverlay, PollNextOverlayEvent, overlayEvent);
     FILL(g_overlay, IVROverlay, ShowKeyboardForOverlay, keyboardShow);
     FILL(g_overlay, IVROverlay, GetKeyboardText, keyboardText);
+    FILL(g_overlay, IVROverlay, HideKeyboard, keyboardHide);
     FILL(g_overlay, IVROverlay, SetOverlayRaw, overlayRaw);
     FILL(g_overlay, IVROverlay, GetOverlayErrorNameFromEnum, overlayErrorName);
     return vr::VRInitError_None;
